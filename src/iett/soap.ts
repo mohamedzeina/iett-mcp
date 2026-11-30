@@ -82,10 +82,25 @@ export function parseSoapJson<T>(operation: string, xml: string): T {
   }
 }
 
-export async function callSoapJson<T>(
+/** Call a SOAP operation whose `*_json` result is a JSON string. */
+export function callSoapJson<T>(
   servicePath: string,
   operation: string,
   params: Record<string, string>,
+  opts: SoapOptions = {},
+): Promise<T> {
+  return callSoap(servicePath, operation, params, (xml) => parseSoapJson<T>(operation, xml), opts);
+}
+
+/**
+ * Send a SOAP request and parse the response body with `parse`.
+ * Retries network errors and 5xx responses; SOAP faults are not retried.
+ */
+export async function callSoap<T>(
+  servicePath: string,
+  operation: string,
+  params: Record<string, string>,
+  parse: (xml: string) => T,
   opts: SoapOptions = {},
 ): Promise<T> {
   const doFetch = opts.fetch ?? fetch;
@@ -111,7 +126,7 @@ export async function callSoapJson<T>(
       if (!res.ok && !text.includes("<faultstring>")) {
         throw new IettError(`İETT responded with HTTP ${res.status}.`, res.status >= 500);
       }
-      return parseSoapJson<T>(operation, text);
+      return parse(text);
     } catch (err) {
       lastError = err;
       const retryable =
