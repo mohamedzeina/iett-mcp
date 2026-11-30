@@ -20,12 +20,13 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      # No registry-url: it writes an .npmrc with a placeholder token that
+      # npm uses instead of the trusted-publishing (OIDC) login.
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
-          registry-url: https://registry.npmjs.org
 
       # Trusted publishing needs npm 11.5.1 or newer.
       - run: npm install -g npm@latest
@@ -45,8 +46,9 @@ jobs:
       - run: npm test
       - run: npm run build
 
+      # --loglevel verbose shows the OIDC token exchange, so a failure says why.
       - name: Publish to npm
-        run: npm publish --provenance --access public
+        run: npm publish --provenance --access public --loglevel verbose
 
       - name: Install mcp-publisher
         run: |
