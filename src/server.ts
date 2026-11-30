@@ -87,11 +87,16 @@ function unknownLine(lines: Line[], input: string): ToolResult {
   });
 }
 
+/** "A → B", or "Loop from A" for loop lines that start and end at the same stop. */
+function describeRoute(from: string, to: string): string {
+  return from === to ? `Loop from ${from}` : `${from} → ${to}`;
+}
+
 function formatDirection(d: LineDirection): string {
   const stops = d.stops.map(
     (s, i) => `  ${i + 1}. ${s.name} (stop code ${s.code}${s.district ? `, ${s.district}` : ""})`,
   );
-  return `${d.from} → ${d.to} (${d.stops.length} stops):\n${stops.join("\n")}`;
+  return `${describeRoute(d.from, d.to)} (${d.stops.length} stops):\n${stops.join("\n")}`;
 }
 
 export interface ServerOptions {
@@ -294,7 +299,7 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
           const placed = placeBuses(buses, route, t);
           const groups = placed.directions.filter((g) => g.buses.length);
           const text = groups
-            .map((g) => `${g.from} → ${g.to} (${g.buses.length} bus${g.buses.length === 1 ? "" : "es"}):\n` +
+            .map((g) => `${describeRoute(g.from, g.to)} (${g.buses.length} bus${g.buses.length === 1 ? "" : "es"}):\n` +
               g.buses.map((b) => formatBus(b, g.totalStops)).join("\n"))
             .join("\n\n");
           const extra = placed.unmatched.length
@@ -321,7 +326,9 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
 
         const text = arrivals
           .map((a) => {
-            const header = `Toward ${a.to}, at ${a.stopName} (stop ${a.stopNumber} on the route):`;
+            const where = a.stopNumbers.length > 1 ? `stops ${a.stopNumbers.join(" and ")}` : `stop ${a.stopNumber}`;
+            const heading = a.stopNumbers.length > 1 && a.stopNumbers[0] === 1 ? `On the loop from ${a.to}` : `Toward ${a.to}`;
+            const header = `${heading}, at ${a.stopName} (${where} on the route):`;
             if (a.approaching.length === 0) return `${header}\n  - No tracked bus is on its way yet; the last ones have already passed.`;
             return `${header}\n` +
               a.approaching
@@ -387,7 +394,7 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
           const { from, to } = label(dir);
           const summary = summarizeDay(departures, dir, dayType);
           const upcoming = day === "today" ? nextDepartures(departures, dir, clock, count) : [];
-          const lines = [`From ${from} toward ${to}, ${DAY_LABELS[dayType]}:`];
+          const lines = [`${from === to ? `Loop from ${from}` : `From ${from} toward ${to}`}, ${DAY_LABELS[dayType]}:`];
           if (summary.count === 0) lines.push("  No departures scheduled.");
           else lines.push(`  ${summary.count} departures, first ${summary.first}, last ${summary.last}.`);
           if (day === "today" && summary.count > 0) {
