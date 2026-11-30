@@ -90,6 +90,15 @@ The tests are layered:
 - **Property tests** ([fast-check](https://fast-check.dev)) check rules that must always hold, using generated inputs. `FC_NUM_RUNS=20000 npm test` runs about 240k cases.
 - **`npm run audit`** runs every tool against real lines and checks that the answers are consistent. For example, every bus on a route must count as heading to its final stop.
 
+## Releasing
+
+```bash
+npm version patch          # or minor / major: bumps package.json and server.json, commits, tags
+git push --follow-tags     # the tag runs .github/workflows/release.yml
+```
+
+The release workflow checks the tag matches both files, runs the tests, publishes to npm with [trusted publishing](https://docs.npmjs.com/trusted-publishers) (no token stored; the package gets a provenance attestation), then updates the [MCP registry](https://registry.modelcontextprotocol.io) using GitHub's OIDC login.
+
 ## Data
 
 Data comes from İETT via the [İBB Open Data Portal](https://data.ibb.gov.tr/en/dataset/iett-ibb-web-servisi). Place lookups use [Nominatim](https://nominatim.org); place data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), ODbL. This project is not affiliated with İETT, İBB or OpenStreetMap.

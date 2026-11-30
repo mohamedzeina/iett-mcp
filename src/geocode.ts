@@ -7,13 +7,14 @@
  * of results, and attribution. All four are handled here.
  */
 import { ISTANBUL_BOUNDS } from "./geo.js";
+import { VERSION } from "./version.js";
 
 export const NOMINATIM_URL = "https://nominatim.openstreetmap.org/search";
 export const OSM_ATTRIBUTION = "Place data © OpenStreetMap contributors (ODbL).";
 export const MIN_INTERVAL_MS = 1100;
 const DEFAULT_TIMEOUT_MS = 10_000;
 /** Identifies the app, as Nominatim requires, without naming the person running it. */
-export const USER_AGENT = "iett-mcp/0.1.0";
+export const USER_AGENT = `iett-mcp/${VERSION}`;
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const CACHE_MAX = 500;
 
