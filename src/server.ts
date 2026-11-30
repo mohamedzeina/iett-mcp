@@ -9,6 +9,7 @@ import { directionsToward, findLines, nearbyStops, normalizeLineCode, resolveLin
 import { distanceMeters, isInIstanbul } from "./geo.js";
 import { GeocodeError, Geocoder, OSM_ATTRIBUTION } from "./geocode.js";
 import { normalize, tokens } from "./text.js";
+import { findDirectRoutes, type RouteOption } from "./route.js";
 import { VERSION } from "./version.js";
 
 export const SERVER_NAME = "iett";
@@ -122,6 +123,108 @@ function formatDirection(d: LineDirection): string {
     (s, i) => `  ${i + 1}. ${s.name} (stop code ${s.code}${s.district ? `, ${s.district}` : ""})`,
   );
   return `${describeRoute(d.from, d.to)} (${d.stops.length} stops):\n${stops.join("\n")}`;
+}
+
+/**
+ * Group stops so that each is within `linkM` of another in its group
+ * (single-link), biggest group first. Stops without coordinates form their own group.
+ */
+export function clusterStops<T extends Stop>(stops: T[], linkM: number): T[][] {
+  const groups: T[][] = [];
+  const left = [...stops];
+  while (left.length) {
+    const group = [left.pop()!];
+    for (let i = 0; i < group.length; i++) {
+      const a = group[i]!;
+      for (let j = left.length - 1; j >= 0; j--) {
+        const b = left[j]!;
+        if (a.lat != null && a.lon != null && b.lat != null && b.lon != null && distanceMeters(a.lat, a.lon, b.lat, b.lon) <= linkM) {
+          group.push(b);
+          left.splice(j, 1);
+        }
+      }
+    }
+    groups.push(group);
+  }
+  return groups.sort((a, b) => b.length - a.length);
+}
+
+/** One end of a trip, resolved to the stops a rider could use there. */
+interface TripEnd {
+  /** What the input was understood as, shown so the model can check it. */
+  label: string;
+  how: "stop code" | "coordinates" | "stop name" | "place search";
+  stops: (Stop & { distanceM: number })[];
+  /** Where the end is, when known; used to notice a trip short enough to walk. */
+  point: { lat: number; lon: number } | null;
+}
+
+type ResolveResult = { end: TripEnd } | { error: string };
+
+const COORDS = /^\s*(-?\d{1,3}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)\s*$/;
+
+async function resolveTripEnd(
+  input: string,
+  radiusM: number,
+  stops: Stop[],
+  geocoder: Geocoder,
+): Promise<ResolveResult> {
+  // Every stop in range: a larger walk_m must widen the search (1500 m in the centre holds hundreds).
+  const near = (lat: number, lon: number) => nearbyStops(stops, lat, lon, { radiusM, limit: Number.MAX_SAFE_INTEGER }).results;
+
+  // A number that isn't a stop code falls through to the other readings (it may be a place name).
+  const byCode = /^\d{4,7}$/.test(input) ? stops.find((s) => s.code === Number(input)) : undefined;
+  if (byCode) {
+    const label = `${byCode.name} (stop ${byCode.code}) and stops within ${radiusM} m`;
+    if (byCode.lat == null || byCode.lon == null) return { end: { label, how: "stop code", stops: [{ ...byCode, distanceM: 0 }], point: null } };
+    return { end: { label, how: "stop code", stops: near(byCode.lat, byCode.lon), point: { lat: byCode.lat, lon: byCode.lon } } };
+  }
+
+  const coords = input.match(COORDS);
+  if (coords) {
+    const [lat, lon] = [Number(coords[1]), Number(coords[2])];
+    if (!isInIstanbul(lat, lon)) {
+      return { error: `(${lat}, ${lon}) is outside Istanbul. Check the coordinates, and that latitude comes first.` };
+    }
+    return { end: { label: `${lat.toFixed(5)}, ${lon.toFixed(5)}`, how: "coordinates", stops: near(lat, lon), point: { lat, lon } } };
+  }
+
+  // Hubs are usually named like their stops ("Halkalı Marmaray", "Kadıköy"): use those stops as they are.
+  const key = normalize(input);
+  const sameName = stops.filter((s) => normalize(s.name) === key);
+  // Some names repeat far apart (14 stops are named KADIKÖY, out to Şile): use the biggest
+  // group of nearby ones, the place people usually mean, and say the others exist.
+  const groups = clusterStops(sameName, 1500);
+  const named = groups[0] ?? [];
+  const elsewhere = sameName.length - named.length;
+  if (named.length) {
+    // Plus stops within walking distance of them: a line may use a differently named stop next door.
+    const best = new Map<number, Stop & { distanceM: number }>();
+    for (const n of named) {
+      best.set(n.code, { ...n, distanceM: 0 });
+      if (n.lat == null || n.lon == null) continue;
+      for (const s of near(n.lat, n.lon)) {
+        const seen = best.get(s.code);
+        if (!seen || s.distanceM < seen.distanceM) best.set(s.code, s);
+      }
+    }
+    const list = [...best.values()].sort((a, b) => a.distanceM - b.distanceM);
+    const district = named.find((n) => n.district)?.district;
+    const label =
+      `stops named ${named[0]!.name}${district ? ` (${district})` : ""}` +
+      (elsewhere ? `; ${elsewhere} more stop(s) elsewhere share this name, so name a district or street if this isn't the right one` : "");
+    const anchor = named.find((n) => n.lat != null && n.lon != null);
+    return { end: { label, how: "stop name", stops: list, point: anchor ? { lat: anchor.lat!, lon: anchor.lon! } : null } };
+  }
+
+  const { places } = await geocoder.find(input, 1);
+  const place = places[0];
+  if (!place) {
+    const asCode = /^\d{4,7}$/.test(input) ? `There is no İETT stop with code ${input}, and no` : "Couldn't find";
+    return { error: `${asCode} "${input}" as an İETT stop name or an Istanbul place. Try a nearby street, the neighbourhood, or coordinates.` };
+  }
+  const where = place.address.split(",").slice(0, 3).join(",").trim();
+  return { end: { label: where, how: "place search", stops: near(place.lat, place.lon), point: { lat: place.lat, lon: place.lon } } };
 }
 
 export interface ServerOptions {
@@ -404,6 +507,129 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
           })
           .join("\n\n");
         return ok(`${title}\n\n${text}`, { line: match.code, stop: stop_code, arrivals });
+      }),
+  );
+
+  server.registerTool(
+    "find_route",
+    {
+      title: "Find direct İETT buses between two places",
+      description:
+        "Find İETT bus lines that go directly (no change of bus) from one place to another, with where to board, " +
+        "where to get off, the walk at each end, and how far the nearest live bus is. 'from' and 'to' each accept " +
+        "a place name or address (looked up like find_place), an İETT stop name ('Halkalı Marmaray'), a stop code, " +
+        "or 'latitude,longitude'. Only buses heading the right way are returned. Check the resolved places in the " +
+        "answer match what the user meant. The first call downloads every route and can take about 20 seconds. " +
+        "Transfers are not planned: if nothing direct exists, say so and suggest find_stops_near or a larger walk.",
+      inputSchema: {
+        from: z.string().trim().min(2).max(MAX_TEXT).describe("Start: place, stop name, stop code or 'lat,lon'"),
+        to: z.string().trim().min(2).max(MAX_TEXT).describe("Destination: place, stop name, stop code or 'lat,lon'"),
+        walk_m: z.number().int().min(100).max(1500).default(500).describe("How far the user will walk at each end, in meters"),
+        limit: z.number().int().min(1).max(10).default(5).describe("Maximum options to return"),
+        live: z.number().int().min(0).max(5).default(3).describe("How many of the top options get live bus positions (each uses live-data quota)"),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    ({ from, to, walk_m, limit, live }) =>
+      safely(async () => {
+        // The route download is the slow part on a cold start (~14 s): start it now and resolve
+        // both ends meanwhile, so bad input fails fast and place searches overlap the download.
+        const networkP = client.getNetwork();
+        networkP.catch(() => undefined); // awaited below; avoid an unhandled rejection if we return early
+        // Disruptions are extra: don't fail or hold up the route for them.
+        const announcementsP = Promise.race([
+          client.getAnnouncements().catch(() => null),
+          new Promise<null>((r) => setTimeout(() => r(null), 5000).unref?.()),
+        ]);
+        const [stops, lines] = await Promise.all([client.getAllStops(), client.getAllLines()]);
+        // One after the other: place searches share a 1 request/second limit anyway.
+        const start = await resolveTripEnd(from, walk_m, stops, geocoder);
+        if ("error" in start) return info(`Start: ${start.error}`, { total: 0, results: [] });
+        const end = await resolveTripEnd(to, walk_m, stops, geocoder);
+        if ("error" in end) return info(`Destination: ${end.error}`, { total: 0, results: [] });
+        const ends = { from: { label: start.end.label, how: start.end.how }, to: { label: end.end.label, how: end.end.how } };
+        const header = `From ${start.end.label} to ${end.end.label}`;
+
+        const [p, q] = [start.end.point, end.end.point];
+        const apart = p && q ? Math.round(distanceMeters(p.lat, p.lon, q.lat, q.lon)) : null;
+        if (apart != null && apart <= walk_m) {
+          return info(
+            `${header}: the two places are about ${apart} m apart, within walking distance (~${Math.max(1, Math.round(apart / 80))} min). ` +
+              "A bus isn't needed; if the user still wants one, try a smaller walk_m.",
+            { ...ends, total: 0, distanceM: apart, results: [] },
+          );
+        }
+        const [network, announcements] = await Promise.all([networkP, announcementsP]);
+
+        if (!start.end.stops.length || !end.end.stops.length) {
+          const which = !start.end.stops.length ? "start" : "destination";
+          return info(`${header}: no İETT stops within ${walk_m} m of the ${which}. Try a larger walk_m (up to 1500).`, {
+            ...ends,
+            total: 0,
+            results: [],
+          });
+        }
+
+        const toEnd = (list: TripEnd["stops"]) => list.map((s) => ({ code: s.code, walkM: s.distanceM }));
+        const options = findDirectRoutes(network, toEnd(start.end.stops), toEnd(end.end.stops), limit);
+        if (!options.length) {
+          return info(
+            `${header}: no İETT line goes directly between stops within ${walk_m} m of each end. ` +
+              "A change of bus may be needed; this tool doesn't plan transfers. Try a larger walk_m, or check " +
+              "find_stops_near at each end and the lines' stops with get_line_stops.",
+            { ...ends, total: 0, results: [] },
+          );
+        }
+
+        const names = new Map(lines.map((l) => [normalizeLineCode(l.code), l.name]));
+        const routes = new Map(network.map((r) => [r.line, r]));
+        const results = await Promise.all(
+          options.map(async (o: RouteOption, i) => {
+            const lineKey = normalizeLineCode(o.line);
+            const notes = (announcements ?? []).filter((a) => normalizeLineCode(a.line) === lineKey);
+            const disruptions = { notices: notes.filter((a) => a.kind === "notice").map((a) => a.message), cancelledTrips: notes.filter((a) => a.kind === "trip").length };
+            let nextBus: { vehicle: string; stopsAway: number; ageSeconds: number | null; stale: boolean } | null = null;
+            let liveNote: string | null = null;
+            if (i < live) {
+              try {
+                const buses = await client.getLiveBuses(o.line);
+                const arrival = arrivalsAtStop(buses, routes.get(o.line)!, o.board.code, now()).find((a) => a.direction === o.direction);
+                // Measure to this option's boarding point: on a line passing the stop twice, a bus already
+                // past it would otherwise count toward the later pass.
+                const bus = (arrival?.approaching ?? [])
+                  .filter((b) => b.stopNumber != null && b.stopNumber <= o.board.stopNumber)
+                  .map((b) => ({ ...b, stopsAway: o.board.stopNumber - b.stopNumber! }))
+                  .sort((a, b) => a.stopsAway - b.stopsAway)[0];
+                if (bus) nextBus = { vehicle: bus.vehicle, stopsAway: bus.stopsAway, ageSeconds: bus.ageSeconds, stale: bus.stale };
+                else liveNote = "no tracked bus heading to this stop right now";
+              } catch (err) {
+                liveNote = err instanceof RateLimitError ? "live data quota used up" : "live data unavailable";
+              }
+            }
+            return { ...o, name: names.get(lineKey) ?? null, nextBus, liveNote, disruptions };
+          }),
+        );
+
+        const fmtStop = (s: RouteOption["board"]) => `${s.name} (stop ${s.code}, ${s.walkM} m walk)`;
+        const body = results.map((r, i) => {
+          const parts = [
+            `${i + 1}. ${r.line}${r.name ? ` (${r.name})` : ""}, the bus toward ${r.toward}`,
+            `   Board at ${fmtStop(r.board)}, ride ${r.stops} stop(s), get off at ${fmtStop(r.alight)}.`,
+          ];
+          if (r.nextBus) parts.push(`   Next bus: ${r.nextBus.vehicle}, ${stopsAwayText(r.nextBus.stopsAway)} (${formatAge(r.nextBus.ageSeconds)}).`);
+          else if (r.liveNote) parts.push(`   Live: ${r.liveNote}.`);
+          const d = r.disruptions;
+          if (d.notices.length) parts.push(...d.notices.map((n) => `   Notice: ${n}`));
+          if (d.cancelledTrips) parts.push(`   ${d.cancelledTrips} cancelled trip(s) today; see get_disruptions.`);
+          return parts.join("\n");
+        });
+        const note = "Direct buses only, best first by walking plus stops travelled. Stop counts are not travel times.";
+        return ok(`${header}: ${results.length} direct option(s).\n\n${body.join("\n\n")}\n\n(${note})`, {
+          ...ends,
+          total: results.length,
+          results,
+          note,
+        });
       }),
   );
 

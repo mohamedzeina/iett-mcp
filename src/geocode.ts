@@ -12,14 +12,16 @@ import { VERSION } from "./version.js";
 export const NOMINATIM_URL = "https://nominatim.openstreetmap.org/search";
 export const OSM_ATTRIBUTION = "Place data © OpenStreetMap contributors (ODbL).";
 export const MIN_INTERVAL_MS = 1100;
-const DEFAULT_TIMEOUT_MS = 10_000;
+/** Nominatim usually answers in under a second; with one retry a slow moment costs ~16 s, not a failure. */
+const DEFAULT_TIMEOUT_MS = 8_000;
 /** Identifies the app, as Nominatim requires, without naming the person running it. */
 export const USER_AGENT = `iett-mcp/${VERSION}`;
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const CACHE_MAX = 500;
 
 export class GeocodeError extends Error {
-  constructor(message: string) {
+  /** Timeouts, network errors and 5xx responses: worth one more try. */
+  constructor(message: string, readonly retryable = false) {
     super(message);
     this.name = "GeocodeError";
   }
@@ -108,7 +110,11 @@ export class Geocoder {
     const hit = this.cache.get(key);
     if (hit && hit.expiresAt > this.now()) return hit.value;
 
-    const value = this.enqueue(() => this.request(query, limit));
+    // One retry for transient failures, queued like any request so the 1/s spacing holds.
+    const value = this.enqueue(() => this.request(query, limit)).catch((err) => {
+      if (err instanceof GeocodeError && err.retryable) return this.enqueue(() => this.request(query, limit));
+      throw err;
+    });
     this.cache.set(key, { expiresAt: this.now() + CACHE_TTL_MS, value });
     value.catch(() => this.cache.delete(key)); // never cache failures
     if (this.cache.size > CACHE_MAX) this.cache.delete(this.cache.keys().next().value!);
@@ -145,10 +151,10 @@ export class Geocoder {
         signal: AbortSignal.timeout(this.opts.timeoutMs ?? DEFAULT_TIMEOUT_MS),
       });
     } catch (err) {
-      throw new GeocodeError(`Could not reach OpenStreetMap's place search (${err instanceof Error ? err.message : String(err)}).`);
+      throw new GeocodeError(`Could not reach OpenStreetMap's place search (${err instanceof Error ? err.message : String(err)}).`, true);
     }
     if (res.status === 429) throw new GeocodeError("OpenStreetMap's place search is rate limiting requests.");
-    if (!res.ok) throw new GeocodeError(`OpenStreetMap's place search answered HTTP ${res.status}.`);
+    if (!res.ok) throw new GeocodeError(`OpenStreetMap's place search answered HTTP ${res.status}.`, res.status >= 500);
     let body: unknown;
     try {
       body = await res.json();

@@ -8,7 +8,7 @@
 import { parseArgs } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { isInIstanbul } from "../src/geo.js";
+import { distanceMeters, isInIstanbul } from "../src/geo.js";
 import { IettClient } from "../src/iett/client.js";
 import { normalizeLineCode } from "../src/search.js";
 import { createServer } from "../src/server.js";
@@ -122,6 +122,48 @@ for (const code of annLines) {
     fail(`get_disruptions line=${code}: found ${data.total ?? 0} for ${data.line}`);
 }
 console.log(`Checked ${ann.total} announcements on ${annLines.length} lines`);
+
+// 5. Routes: pick two stops along a random line direction, so a direct bus is known to exist.
+// Every option must board before it alights, in that direction, within the walk of each end,
+// and the known line (or something no worse) must be found.
+const network = await iett.getNetwork();
+const byLine = new Map(network.map((r) => [r.line, r]));
+let routeChecks = 0;
+let tripsChecked = 0;
+for (let i = 0; i < 30; i++) {
+  const line = network[Math.floor(random() * network.length)]!;
+  const dir = line.directions[Math.floor(random() * line.directions.length)]!;
+  const located = dir.stops.filter((s) => s.lat != null && s.lon != null);
+  if (located.length < 4) continue;
+  const ai = Math.floor(random() * (located.length - 2));
+  const bi = ai + 1 + Math.floor(random() * (located.length - ai - 1));
+  const [a, b] = [located[ai]!, located[bi]!];
+  const walk = 400;
+  const { data } = await callFull("find_route", { from: `${a.lat},${a.lon}`, to: `${b.lat},${b.lon}`, walk_m: walk, live: 0, limit: 10 });
+  tripsChecked++;
+  const apart = distanceMeters(a.lat!, a.lon!, b.lat!, b.lon!);
+  if (data.distanceM != null) {
+    // "Within walking distance" is right only if the two points really are that close.
+    if (apart > walk + 1) fail(`find_route: said walk for ${a.name} -> ${b.name}, but they are ${Math.round(apart)} m apart`);
+    continue;
+  }
+  if (!data.total) fail(`find_route: nothing found between ${a.name} and ${b.name}, though ${line.line} connects them`);
+  for (const o of data.results ?? []) {
+    routeChecks++;
+    const d = byLine.get(o.line)?.directions.find((x) => x.direction === o.direction);
+    if (!d) { fail(`find_route: ${o.line}/${o.direction} not in network`); continue; }
+    if (d.stops[o.board.stopNumber - 1]?.code !== o.board.code || d.stops[o.alight.stopNumber - 1]?.code !== o.alight.code)
+      fail(`find_route ${o.line}: stop numbers don't match the route`);
+    if (o.alight.stopNumber <= o.board.stopNumber) fail(`find_route ${o.line}: gets off before boarding`);
+    if (o.board.walkM > walk || o.alight.walkM > walk) fail(`find_route ${o.line}: walk over ${walk} m`);
+    if (o.board.lat != null && o.board.lon != null) {
+      const dBoard = Math.round(distanceMeters(a.lat!, a.lon!, o.board.lat, o.board.lon));
+      if (Math.abs(dBoard - o.board.walkM) > 2) fail(`find_route ${o.line}: board walk ${o.board.walkM} m but stop is ${dBoard} m away`);
+    }
+  }
+  await pause();
+}
+console.log(`Checked ${routeChecks} route options across ${tripsChecked} trips along real lines`);
 
 for (const [kind, items] of notes) console.log(`note: ${kind} (${items.length}): ${items.slice(0, 10).join(", ")}`);
 await mcp.close();

@@ -31,7 +31,7 @@ describe("MCP server", () => {
     const { client, close } = await connect(fakeIettFetch().fetch);
     cleanup = close;
     const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name).sort()).toEqual(["find_place", "find_stops_near", "get_disruptions", "get_line_info", "get_line_stops", "get_live_buses", "get_timetable", "search_stops"]);
+    expect(tools.map((t) => t.name).sort()).toEqual(["find_place", "find_route", "find_stops_near", "get_disruptions", "get_line_info", "get_line_stops", "get_live_buses", "get_timetable", "search_stops"]);
     expect(tools.every((t) => t.annotations?.readOnlyHint === true)).toBe(true);
   });
 

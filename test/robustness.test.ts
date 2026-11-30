@@ -93,6 +93,9 @@ describe("hostile and malformed arguments", () => {
     ["get_disruptions", { kind: "everything" }],
     ["get_disruptions", { limit: 0 }],
     ["get_disruptions", { line: 500 }],
+    ["find_route", { from: "Taksim" }],
+    ["find_route", { from: "Taksim", to: "Kadıköy", walk_m: 5000 }],
+    ["find_route", { from: "Taksim", to: "Kadıköy", live: 9 }],
   ];
 
   it.each(cases)("%s rejects %j and keeps serving", async (name, args) => {

@@ -5,7 +5,7 @@
 An [MCP](https://modelcontextprotocol.io) server for **Istanbul public transport**. It lets AI assistants like Claude Code, Claude Desktop or Cursor answer questions about İETT bus stops and lines using live data from İETT's official web services.
 
 > **You:** I'm at İstanbul Lounge 2 Sitesi. When is the next bus to Halkalı Marmaray?
-> **Claude:** *(calls `find_place`, `find_stops_near`, then `get_live_buses`)* Take the MR40 from Lale Şehir, about 300 m away, on the side marked "Bakırköy". The nearest bus is 3 stops away near Olympiakent, and its position was updated 15 seconds ago. The next one is 8 stops away.
+> **Claude:** *(calls `find_route`)* Take the MR40 from Lale Şehir, about 300 m away, on the side marked "Bakırköy". The nearest bus is 3 stops away near Olympiakent, and its position was updated 15 seconds ago. The next one is 8 stops away.
 
 No API key needed. İETT's data is public.
 
@@ -16,6 +16,7 @@ No API key needed. İETT's data is public.
 | `search_stops` | Find bus stops by name, optionally within a district. Ignores Turkish accents and case, so `kadikoy` finds `KADIKÖY`. Returns stop code, direction, coordinates and accessibility. |
 | `find_stops_near` | Stops near a latitude/longitude, nearest first, with distance and a rough walking time. Lets users ask about a place ("near Taksim Square") instead of a stop name. |
 | `find_place` | Look up a place by name or address (a residential site, street, landmark) and get its coordinates from [OpenStreetMap](https://www.openstreetmap.org), limited to Istanbul. If the exact name finds nothing, it retries without generic words like "sitesi" or "evleri". Feeds `find_stops_near`, so users can say "I'm at İstanbul Lounge 2 Sitesi". |
+| `find_route` | Direct buses from one place to another: which line, where to board and get off, the walk at each end, and how far the nearest live bus is. Each end can be a place name, a stop name, a stop code or coordinates. Only buses heading the right way count; changes of bus aren't planned. |
 | `get_line_info` | Look up a line by code (`500T`, `25G`) or find lines by the places in their route name (`Sarıyer Taksim`). Returns the route ends, length, typical trip time and fare type. |
 | `get_line_stops` | List a line's stops in travel order, for each direction. Optional `toward` returns only the direction heading to a place. Codes match loosely, so `78s` finds `78Ş`. |
 | `get_live_buses` | Where a line's buses are right now, placed on the route by their nearest stop. With `stop_code`, lists only the buses still heading to that stop and how many stops away each one is. |
@@ -65,6 +66,7 @@ AI assistant ──MCP (stdio)──► server.ts ──► search.ts (local, ac
 
 - **The upstream API is SOAP.** İETT exposes ASP.NET `.asmx` services. Some return a JSON string inside the XML envelope; the stop-detail service returns an XML DataSet. `soap.ts` builds the envelope (with input escaped), parses both response styles, turns SOAP faults into readable errors, and retries network errors and 5xx responses.
 - **Download once, search locally.** İETT can't search by name, so the full lists (~15k stops, ~800 lines, about 3.7 MB) are fetched on the first call and cached for 12 hours. Each line's stop list is cached the same way. A failed download is never cached.
+- **Routes are found locally.** `find_route` downloads every line's ordered stops in one request (~82k rows, ~14 s), cached like the stop list, then checks which lines pass a stop near the start and, later in the same direction, a stop near the end. `route.ts` does that in one pass per line direction, and a property test checks it against a brute-force search. Both ends are resolved while the download runs, so bad input fails fast.
 - **Live data has a quota.** İETT's fleet service allows about 100 requests per hour. Live positions are cached for 30 seconds per line, every call goes through a 90-per-hour sliding-window budget (`rateLimit.ts`), and failed calls aren't retried. When the budget runs out, the tool says when live data will be back.
 - **Positions mean more on the route.** A raw GPS point says little. `live.ts` matches each bus's nearest stop against the line's stop list, so the tool can say "5 stops away" and flag reports older than 5 minutes.
 - **Service days run past midnight.** A line's day can run from 05:40 to 00:20, and night lines run 23:40 to 05:20. `schedule.ts` uses İETT's listing order, where a jump back of more than 12 hours marks midnight, so "next bus" stays right after midnight. It also checks the previous day's late departures. A "largest gap" rule would fail for lines that only run mornings and evenings.

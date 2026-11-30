@@ -6,6 +6,12 @@ const STOP_DETAIL_SERVICE = "ibb/ibb.asmx";
 const FLEET_SERVICE = "FiloDurum/SeferGerceklesme.asmx";
 const TIMETABLE_SERVICE = "UlasimAnaVeri/PlanlananSeferSaati.asmx";
 const ANNOUNCEMENT_SERVICE = "UlasimDinamikVeri/Duyurular.asmx";
+/**
+ * Every line's stops in one DurakDetay_GYY call (~82k rows, ~14 s). Give it
+ * more time than smaller calls, without a retry, so a hung İETT still fails
+ * inside the ~60 s many MCP clients allow.
+ */
+const NETWORK_TIMEOUT_MS = 45_000;
 /** Announcements change during the day; a few minutes old is fine. */
 const ANNOUNCEMENT_CACHE_TTL_MS = 5 * 60 * 1000;
 const LIVE_CACHE_TTL_MS = 30 * 1000;
@@ -136,6 +142,20 @@ export interface LineStops {
 }
 
 const toNumber = (v: string | undefined) => (v && Number.isFinite(Number(v)) ? Number(v) : null);
+
+/** Split an all-lines DurakDetay_GYY response into each line's ordered stops. */
+export function toNetwork(rows: DataSetRow[]): LineStops[] {
+  const byLine = new Map<string, DataSetRow[]>();
+  for (const r of rows) {
+    const code = r.HATKODU?.trim();
+    const stop = toNumber(r.DURAKKODU);
+    if (!code || !stop) continue;
+    let list = byLine.get(code);
+    if (!list) byLine.set(code, (list = []));
+    list.push(r);
+  }
+  return [...byLine.entries()].map(([code, list]) => toLineStops(code, list));
+}
 
 /** Group DurakDetay_GYY rows by direction (outbound first) and sort by sequence. */
 export function toLineStops(line: string, rows: DataSetRow[]): LineStops {
@@ -353,6 +373,7 @@ export class IettClient {
   private liveBuses = new Map<string, CacheEntry<LiveBus[]>>();
   private timetables = new Map<string, CacheEntry<Timetable>>();
   private announcements?: CacheEntry<Announcement[]>;
+  private network?: CacheEntry<LineStops[]>;
   private readonly ttl: number;
   private readonly now: () => number;
   private readonly liveLimiter: RateLimiter;
@@ -405,6 +426,30 @@ export class IettClient {
     });
     this.timetables.set(code, entry);
     return entry.value;
+  }
+
+  /**
+   * Every line's ordered stops, for finding lines between two places. One
+   * large download, cached like the stop list (12 h, old copy kept if a
+   * refresh fails). Includes lines missing from GetHat_json.
+   */
+  getNetwork(): Promise<LineStops[]> {
+    this.network = this.cached(
+      this.network,
+      async () => {
+        const rows = await callSoapDataSet(STOP_DETAIL_SERVICE, "DurakDetay_GYY", { hat_kodu: "" }, {
+          ...this.opts,
+          timeoutMs: Math.max(this.opts.timeoutMs ?? 0, NETWORK_TIMEOUT_MS),
+          retries: 0,
+        });
+        const network = toNetwork(rows);
+        if (network.length === 0) throw new IettError("İETT returned no routes; its service may be having problems.", true);
+        return network;
+      },
+      this.ttl,
+      true,
+    );
+    return this.network.value;
   }
 
   /** Every current İETT announcement (trip cancellations, detours, closures). Cached for 5 minutes. */

@@ -49,11 +49,32 @@ describe("Geocoder", () => {
 
   it("does not cache failures", async () => {
     let fail = true;
-    const fn = (async () => (fail ? new Response("", { status: 500 }) : new Response("[]"))) as typeof fetch;
+    const fn = (async () => (fail ? new Response("", { status: 400 }) : new Response("[]"))) as typeof fetch;
     const g = new Geocoder({ fetch: fn, minIntervalMs: 0 });
-    await expect(g.search("taksim", 5)).rejects.toThrow(/HTTP 500/);
+    await expect(g.search("taksim", 5)).rejects.toThrow(/HTTP 400/);
     fail = false;
     await expect(g.search("taksim", 5)).resolves.toEqual([]);
+  });
+
+  it("retries once after a timeout or server error, but not after a client error", async () => {
+    const answers = (list: (() => Response)[]) => {
+      let n = 0;
+      const fn = (async () => list[n++]!()) as typeof fetch;
+      return { fn, count: () => n };
+    };
+    const timeout = () => {
+      throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+    };
+    const ok = () => new Response(JSON.stringify([place]));
+    const a = answers([timeout, ok]);
+    await expect(new Geocoder({ fetch: a.fn, minIntervalMs: 0 }).search("x", 1)).resolves.toHaveLength(1);
+    expect(a.count()).toBe(2);
+    const b = answers([() => new Response("", { status: 503 }), () => new Response("", { status: 503 })]);
+    await expect(new Geocoder({ fetch: b.fn, minIntervalMs: 0 }).search("x", 1)).rejects.toThrow(/HTTP 503/);
+    expect(b.count()).toBe(2);
+    const c = answers([() => new Response("", { status: 429 }), ok]);
+    await expect(new Geocoder({ fetch: c.fn, minIntervalMs: 0 }).search("x", 1)).rejects.toThrow(/rate limiting/);
+    expect(c.count()).toBe(1);
   });
 
   it("spaces requests at least the minimum interval apart, even when called concurrently", async () => {
