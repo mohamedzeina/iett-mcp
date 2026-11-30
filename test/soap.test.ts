@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildEnvelope, callSoapJson, IettError, parseSoapJson } from "../src/iett/soap.js";
+import { buildEnvelope, callSoapJson, IettError, parseDataSetRows, parseSoapJson } from "../src/iett/soap.js";
 import { soapFault, soapResponse } from "./helpers.js";
 
 describe("buildEnvelope", () => {
@@ -75,5 +75,30 @@ describe("callSoapJson", () => {
     await expect(callSoapJson("Svc.asmx", "GetHat_json", {}, { fetch: fetchStub, retries: 0 })).rejects.toThrow(
       /Could not reach İETT \(fetch failed\)/,
     );
+  });
+});
+
+describe("parseDataSetRows", () => {
+  const wrap = (inner: string) =>
+    `<soap:Envelope><soap:Body><DurakDetay_GYYResponse><DurakDetay_GYYResult>${inner}</DurakDetay_GYYResult></DurakDetay_GYYResponse></soap:Body></soap:Envelope>`;
+
+  it("turns each <Table> into a flat record and decodes entities", () => {
+    const xml = wrap(
+      '<NewDataSet xmlns=""><Table><HATKODU>25G</HATKODU><DURAKADI>A &amp; B </DURAKADI><ILCEADI /></Table>' +
+        "<Table><HATKODU>25G</HATKODU><DURAKADI>TAKSİM</DURAKADI></Table></NewDataSet>",
+    );
+    expect(parseDataSetRows(xml)).toEqual([
+      { HATKODU: "25G", DURAKADI: "A & B", ILCEADI: "" },
+      { HATKODU: "25G", DURAKADI: "TAKSİM" },
+    ]);
+  });
+
+  it("returns no rows for an empty data set", () => {
+    expect(parseDataSetRows(wrap('<NewDataSet xmlns="" />'))).toEqual([]);
+  });
+
+  it("throws on SOAP faults and unexpected bodies", () => {
+    expect(() => parseDataSetRows(soapFault("boom"))).toThrow(/boom/);
+    expect(() => parseDataSetRows("<html>maintenance</html>")).toThrow(IettError);
   });
 });

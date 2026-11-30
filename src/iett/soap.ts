@@ -82,6 +82,39 @@ export function parseSoapJson<T>(operation: string, xml: string): T {
   }
 }
 
+export type DataSetRow = Record<string, string>;
+
+/**
+ * Parse an ASP.NET DataSet response (`<NewDataSet><Table>...</Table></NewDataSet>`)
+ * into one flat record per `<Table>` row. Empty elements become "".
+ */
+export function parseDataSetRows(xml: string): DataSetRow[] {
+  const fault = xml.match(/<faultstring>([\s\S]*?)<\/faultstring>/);
+  if (fault) throw new IettError(`İETT service error: ${decodeXml(fault[1]!).trim()}`);
+  if (!xml.includes("NewDataSet")) throw new IettError("Unexpected response from İETT (no data set).");
+
+  const rows: DataSetRow[] = [];
+  for (const [, body] of xml.matchAll(/<Table>([\s\S]*?)<\/Table>/g)) {
+    const row: DataSetRow = {};
+    for (const [, name, value] of body!.matchAll(/<(\w+)>([\s\S]*?)<\/\1>/g)) {
+      row[name!] = decodeXml(value!).trim();
+    }
+    for (const [, name] of body!.matchAll(/<(\w+)\s*\/>/g)) row[name!] ??= "";
+    rows.push(row);
+  }
+  return rows;
+}
+
+/** Call a SOAP operation that returns an XML DataSet. */
+export function callSoapDataSet(
+  servicePath: string,
+  operation: string,
+  params: Record<string, string>,
+  opts: SoapOptions = {},
+): Promise<DataSetRow[]> {
+  return callSoap(servicePath, operation, params, parseDataSetRows, opts);
+}
+
 /** Call a SOAP operation whose `*_json` result is a JSON string. */
 export function callSoapJson<T>(
   servicePath: string,
