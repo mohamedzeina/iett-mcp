@@ -4,12 +4,13 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { IettClient } from "../src/iett/client.js";
 import { createServer } from "../src/server.js";
 import { fakeIettFetch } from "./helpers.js";
+import { Geocoder } from "../src/geocode.js";
 
 /** Connect a real MCP client to the server over an in-memory transport. */
 const NOW = Date.parse("2026-11-30T15:55:00+03:00");
 
-async function connect(fetchImpl: typeof fetch) {
-  const server = createServer(new IettClient({ fetch: fetchImpl, retries: 0 }), { now: () => NOW });
+async function connect(fetchImpl: typeof fetch, geocoder?: Geocoder) {
+  const server = createServer(new IettClient({ fetch: fetchImpl, retries: 0 }), { now: () => NOW, geocoder });
   const client = new Client({ name: "test-client", version: "1.0.0" });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
@@ -30,7 +31,7 @@ describe("MCP server", () => {
     const { client, close } = await connect(fakeIettFetch().fetch);
     cleanup = close;
     const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name).sort()).toEqual(["find_stops_near", "get_line_info", "get_line_stops", "get_live_buses", "get_timetable", "search_stops"]);
+    expect(tools.map((t) => t.name).sort()).toEqual(["find_place", "find_stops_near", "get_line_info", "get_line_stops", "get_live_buses", "get_timetable", "search_stops"]);
     expect(tools.every((t) => t.annotations?.readOnlyHint === true)).toBe(true);
   });
 
@@ -290,5 +291,42 @@ describe("MCP server", () => {
     const data = result.structuredContent as { directions: { to: string }[]; note: string };
     expect(data.directions.map((d) => d.to)).toEqual(["SARIYER"]);
     expect(data.note).toBe('Toward "elmadag": the direction that reaches ELMADAĞ at stop 2 of 6.');
+  });
+
+  describe("find_place", () => {
+    const lounge = [
+      { name: "Lounge 2 Halkalı", display_name: "Lounge 2 Halkalı, Atakent Mahallesi, Küçükçekmece, İstanbul, Türkiye", lat: "41.0400033", lon: "28.7807480", type: "residential" },
+      { name: "Istanbul Lounge 1", display_name: "Istanbul Lounge 1, Atakent Mahallesi, Küçükçekmece, İstanbul, Türkiye", lat: "41.0400151", lon: "28.7650610", type: "residential" },
+    ];
+    const geocoderReturning = (body: unknown, status = 200) =>
+      new Geocoder({ fetch: (async () => new Response(JSON.stringify(body), { status })) as typeof fetch, minIntervalMs: 0 });
+
+    it("returns coordinates, best first, with attribution", async () => {
+      const { client, close } = await connect(fakeIettFetch().fetch, geocoderReturning(lounge));
+      cleanup = close;
+      const result = await client.callTool({ name: "find_place", arguments: { query: "İstanbul Lounge 2" } });
+      expect(result.isError).toBeFalsy();
+      const text = textOf(result);
+      expect(text).toContain("Lounge 2 Halkalı (residential)");
+      expect(text).toContain("location: 41.04000, 28.78075");
+      expect(text).toMatch(/1316 m from the first result/);
+      expect(text).toContain("OpenStreetMap contributors");
+      expect((result.structuredContent as { total: number }).total).toBe(2);
+    });
+
+    it("suggests what to try when nothing matches", async () => {
+      const { client, close } = await connect(fakeIettFetch().fetch, geocoderReturning([]));
+      cleanup = close;
+      const result = await client.callTool({ name: "find_place", arguments: { query: "atlantis" } });
+      expect((result.structuredContent as { message: string }).message).toMatch(/no place in Istanbul matching "atlantis".*coordinates/);
+    });
+
+    it("reports a geocoder outage as a tool error", async () => {
+      const { client, close } = await connect(fakeIettFetch().fetch, geocoderReturning({}, 503));
+      cleanup = close;
+      const result = await client.callTool({ name: "find_place", arguments: { query: "taksim" } });
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toMatch(/HTTP 503.*coordinates/);
+    });
   });
 });

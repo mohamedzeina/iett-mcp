@@ -15,6 +15,7 @@ No API key needed. İETT's data is public.
 |---|---|
 | `search_stops` | Find bus stops by name, optionally within a district. Ignores Turkish accents and case, so `kadikoy` finds `KADIKÖY`. Returns stop code, direction, coordinates and accessibility. |
 | `find_stops_near` | Stops near a latitude/longitude, nearest first, with distance and a rough walking time. Lets users ask about a place ("near Taksim Square") instead of a stop name. |
+| `find_place` | Look up a place by name or address (a residential site, street, landmark) and get its coordinates from [OpenStreetMap](https://www.openstreetmap.org), limited to Istanbul. If the exact name finds nothing, it retries without generic words like "sitesi" or "evleri". Feeds `find_stops_near`, so users can say "I'm at İstanbul Lounge 2 Sitesi". |
 | `get_line_info` | Look up a line by code (`500T`, `25G`) or find lines by the places in their route name (`Sarıyer Taksim`). Returns the route ends, length, typical trip time and fare type. |
 | `get_line_stops` | List a line's stops in travel order, for each direction. Optional `toward` returns only the direction heading to a place. Codes match loosely, so `78s` finds `78Ş`. |
 | `get_live_buses` | Where a line's buses are right now, placed on the route by their nearest stop. With `stop_code`, lists only the buses still heading to that stop and how many stops away each one is. |
@@ -63,6 +64,7 @@ AI assistant ──MCP (stdio)──► server.ts ──► search.ts (local, ac
 - **Positions mean more on the route.** A raw GPS point says little. `live.ts` matches each bus's nearest stop against the line's stop list, so the tool can say "5 stops away" and flag reports older than 5 minutes.
 - **Service days run past midnight.** A line's day can run from 05:40 to 00:20, and night lines run 23:40 to 05:20. `schedule.ts` uses İETT's listing order, where a jump back of more than 12 hours marks midnight, so "next bus" stays right after midnight. It also checks the previous day's late departures. A "largest gap" rule would fail for lines that only run mornings and evenings.
 - **Turkish-aware matching.** İETT's data mixes spellings ("Kadiköy", "Sisli", "ŞİŞLİ"), and users type without Turkish characters. `text.ts` lowercases with Turkish rules (İ→i, I→ı) and strips accents, so every spelling matches.
+- **Place names go through OpenStreetMap.** `geocode.ts` calls [Nominatim](https://nominatim.org) within Istanbul's bounds. Its [usage policy](https://operations.osmfoundation.org/policies/nominatim/) allows 1 request per second, so requests are queued about 1.1 s apart and results are cached for 24 hours. Small residential sites may be missing from OSM; the tool then suggests trying the neighbourhood or asking for coordinates.
 - **Errors the model can act on.** When İETT is down, tools return `isError` with a message the assistant can explain, instead of crashing.
 
 ## Development
@@ -90,12 +92,13 @@ The tests are layered:
 - [x] `get_timetable`: scheduled departures
 - [x] `get_live_buses`: real-time bus positions for a line
 - [x] `find_stops_near`: stops near a coordinate
+- [x] `find_place`: place names and addresses to coordinates
 - [ ] İsbike bike-share stations
 - [ ] Publish to npm and an MCP server registry
 
 ## Data
 
-Data comes from İETT via the [İBB Open Data Portal](https://data.ibb.gov.tr/en/dataset/iett-ibb-web-servisi). This project is not affiliated with İETT or İBB.
+Data comes from İETT via the [İBB Open Data Portal](https://data.ibb.gov.tr/en/dataset/iett-ibb-web-servisi). Place lookups use [Nominatim](https://nominatim.org); place data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), ODbL. This project is not affiliated with İETT, İBB or OpenStreetMap.
 
 ## License
 

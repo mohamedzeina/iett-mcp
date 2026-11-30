@@ -16,7 +16,7 @@ describe("stdio server process", () => {
     await client.connect(new StdioClientTransport({ command: tsx, args: entry, cwd: root, stderr: "pipe" }));
 
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(6);
+    expect(tools).toHaveLength(7);
 
     const r = await client.callTool({ name: "find_stops_near", arguments: { latitude: 39.93, longitude: 32.85 } });
     expect((r.content as { text: string }[])[0]!.text).toContain("outside Istanbul");
@@ -50,7 +50,7 @@ describe("stdio server process", () => {
 
     const messages = stdout.trim().split("\n").map((line) => JSON.parse(line));
     expect(messages.every((m) => m.jsonrpc === "2.0")).toBe(true);
-    expect(messages.find((m) => m.id === 2).result.tools).toHaveLength(6);
+    expect(messages.find((m) => m.id === 2).result.tools).toHaveLength(7);
     expect(messages.find((m) => m.id === 3).error.code).toBe(-32601); // method not found
     expect(child.exitCode).toBeNull(); // still running
 

@@ -6,7 +6,8 @@ import { arrivalsAtStop, placeBuses, STALE_AFTER_SECONDS, type PlacedBus } from 
 import { istanbulClock, nextDepartures, summarizeDay } from "./schedule.js";
 import type { DayType } from "./iett/client.js";
 import { directionsToward, findLines, nearbyStops, resolveLine, routeEnds, searchStops, type TowardMatch } from "./search.js";
-import { isInIstanbul } from "./geo.js";
+import { distanceMeters, isInIstanbul } from "./geo.js";
+import { GeocodeError, Geocoder, OSM_ATTRIBUTION } from "./geocode.js";
 import { normalize } from "./text.js";
 
 export const SERVER_NAME = "iett";
@@ -42,7 +43,9 @@ async function safely(run: () => Promise<ToolResult>): Promise<ToolResult> {
     const message =
       err instanceof IettError
         ? `${err.message} The İETT service may be temporarily down; try again in a minute.`
-        : `Unexpected error: ${err instanceof Error ? err.message : String(err)}`;
+        : err instanceof GeocodeError
+          ? `${err.message} Try again shortly, or ask the user to share their location as coordinates.`
+          : `Unexpected error: ${err instanceof Error ? err.message : String(err)}`;
     return { content: [{ type: "text", text: message }], isError: true };
   }
 }
@@ -121,10 +124,13 @@ function formatDirection(d: LineDirection): string {
 export interface ServerOptions {
   /** Clock used for position ages; injectable for tests. */
   now?: () => number;
+  /** Place-name lookup for find_place; injectable for tests. */
+  geocoder?: Geocoder;
 }
 
 export function createServer(client: IettClient = new IettClient(), options: ServerOptions = {}): McpServer {
   const now = options.now ?? Date.now;
+  const geocoder = options.geocoder ?? new Geocoder();
   const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION });
 
   server.registerTool(
@@ -137,8 +143,8 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
         "Many places have several stops (one per direction); each result says which way its buses go. " +
         "Every word of the query must appear in the stop's official name, and names are inconsistent: " +
         "'BOSTANCI İSKELE' includes 'iskele' (pier), but Kadıköy's pier stops are just 'KADIKÖY'. So search the " +
-        "place name alone first and add words only to narrow down. For a landmark, find_stops_near with its " +
-        "coordinates is often better. Returns stop codes, which other tools accept.",
+        "place name alone first and add words only to narrow down. For a landmark, site or address, find_place " +
+        "then find_stops_near is often better. Returns stop codes, which other tools accept.",
       inputSchema: {
         query: z.string().trim().min(2).max(MAX_TEXT).describe("Stop name or part of it, e.g. 'Zincirlikuyu' or 'Kadıköy'"),
         district: z.string().trim().min(2).max(MAX_TEXT).optional().describe("Limit to a district (ilçe), e.g. 'Beşiktaş'"),
@@ -176,8 +182,8 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
       title: "Find İETT bus stops near a location",
       description:
         "Find Istanbul İETT bus stops near a latitude/longitude, nearest first, with walking-distance estimates. " +
-        "Use it when the user gives a place instead of a stop name: use coordinates you know for well-known places, " +
-        "or ones the user shares. Results include stop codes for get_live_buses.",
+        "Use it when the user gives a place instead of a stop name: use coordinates the user shares, ones you know " +
+        "for well-known landmarks, or ones from find_place. Results include stop codes for get_live_buses.",
       inputSchema: {
         latitude: z.number().min(-90).max(90).describe("Latitude, e.g. 41.0369 for Taksim Square"),
         longitude: z.number().min(-180).max(180).describe("Longitude, e.g. 28.9850 for Taksim Square"),
@@ -206,6 +212,43 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
         const lines = results.map((s) => `${formatStop(s)} | ${s.distanceM} m (~${Math.max(1, Math.round(s.distanceM / 80))} min walk)`);
         const more = total > results.length ? `\n(${total - results.length} more within ${radius_m} m.)` : "";
         return ok(`${total} stop(s) within ${radius_m} m, nearest first:\n${lines.join("\n")}${more}`, { total, results });
+      }),
+  );
+
+  server.registerTool(
+    "find_place",
+    {
+      title: "Find a place in Istanbul",
+      description:
+        "Look up an Istanbul place by name or address (a residential site, street, neighbourhood, mall, school, " +
+        "landmark) and get its coordinates, using OpenStreetMap. Use it when the user names where they are and " +
+        "search_stops finds no stop by that name, then pass the coordinates to find_stops_near. Results come " +
+        "best match first; check the address (neighbourhood, district) fits what the user said. Small sites may " +
+        "be missing or named differently; if so, try the neighbourhood or a nearby street, or ask for coordinates.",
+      inputSchema: {
+        query: z.string().trim().min(2).max(MAX_TEXT).describe("Place name or address, e.g. 'İstanbul Lounge 2' or 'Bağdat Caddesi'"),
+        limit: z.number().int().min(1).max(10).default(5).describe("Maximum places to return"),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    ({ query, limit }) =>
+      safely(async () => {
+        const { query: used, places } = await geocoder.find(query, limit);
+        if (places.length === 0) {
+          return info(
+            `OpenStreetMap has no place in Istanbul matching "${query}". Try a shorter name, the neighbourhood ` +
+              "or a nearby street, or ask the user to share their location as coordinates.",
+            { total: 0, results: [] },
+          );
+        }
+        const lines = places.map((p, i) => {
+          const away = i > 0 ? ` | ${distanceMeters(places[0]!.lat, places[0]!.lon, p.lat, p.lon).toFixed(0)} m from the first result` : "";
+          return `- ${p.name}${p.type ? ` (${p.type})` : ""} | ${p.address} | location: ${p.lat.toFixed(5)}, ${p.lon.toFixed(5)}${away}`;
+        });
+        const text =
+          `${places.length} place(s) matching "${used}"${used !== query ? ` (nothing matched "${query}" exactly)` : ""}, best first:\n${lines.join("\n")}\n` +
+          `(Pass the coordinates to find_stops_near. ${OSM_ATTRIBUTION})`;
+        return ok(text, { query: used, total: places.length, results: places, attribution: OSM_ATTRIBUTION });
       }),
   );
 
