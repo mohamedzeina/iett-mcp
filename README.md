@@ -14,6 +14,7 @@ No API key needed. İETT's data is public.
 | Tool | What it does |
 |---|---|
 | `search_stops` | Find bus stops by name, optionally within a district. Ignores Turkish accents and case, so `kadikoy` finds `KADIKÖY`. Returns stop code, direction, coordinates and accessibility. |
+| `find_stops_near` | Stops near a latitude/longitude, nearest first, with distance and a rough walking time. Lets users ask about a place ("near Taksim Square") instead of a stop name. |
 | `get_line_info` | Look up a line by code (`500T`, `25G`) or find lines by the places in their route name (`Sarıyer Taksim`). Returns the route ends, length, typical trip time and fare type. |
 | `get_line_stops` | List a line's stops in travel order, for each direction. Optional `toward` returns only the direction heading to a place. Codes match loosely, so `78s` finds `78Ş`. |
 | `get_live_buses` | Where a line's buses are right now, placed on the route by their nearest stop. With `stop_code`, lists only the buses still heading to that stop and how many stops away each one is. |
@@ -78,7 +79,7 @@ The tests connect a real MCP client to the server over an in-memory transport, s
 - [x] `get_line_stops`: ordered stops along a line
 - [ ] `get_timetable`: scheduled departures
 - [x] `get_live_buses`: real-time bus positions for a line
-- [ ] `find_stops_near`: stops near a coordinate or place
+- [x] `find_stops_near`: stops near a coordinate
 - [ ] İsbike bike-share stations
 - [ ] Publish to npm and an MCP server registry
 
