@@ -30,7 +30,7 @@ describe("MCP server", () => {
     const { client, close } = await connect(fakeIettFetch().fetch);
     cleanup = close;
     const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name).sort()).toEqual(["get_line_info", "get_line_stops", "get_live_buses", "search_stops"]);
+    expect(tools.map((t) => t.name).sort()).toEqual(["find_stops_near", "get_line_info", "get_line_stops", "get_live_buses", "search_stops"]);
     expect(tools.every((t) => t.annotations?.readOnlyHint === true)).toBe(true);
   });
 
@@ -153,5 +153,32 @@ describe("MCP server", () => {
     cleanup = close;
     const result = await client.callTool({ name: "get_live_buses", arguments: { line: "11C" } });
     expect(textOf(result)).toMatch(/no buses are reporting their position right now/);
+  });
+
+  it("find_stops_near lists the nearest stops with distance and walk time", async () => {
+    const { client, close } = await connect(fakeIettFetch().fetch);
+    cleanup = close;
+    const result = await client.callTool({
+      name: "find_stops_near",
+      arguments: { latitude: 41.0697, longitude: 29.0146, radius_m: 300 },
+    });
+    const text = textOf(result);
+    expect(text).toMatch(/^2 stop\(s\) within 300 m, nearest first:/);
+    expect(text).toMatch(/ZİNCİRLİKUYU \(stop code 113351\).*\| \d+ m \(~1 min walk\)/);
+    expect((result.structuredContent as { results: { code: number }[] }).results[0]!.code).toBe(113351);
+  });
+
+  it("find_stops_near catches coordinates outside Istanbul", async () => {
+    const { client, close } = await connect(fakeIettFetch().fetch);
+    cleanup = close;
+    const result = await client.callTool({ name: "find_stops_near", arguments: { latitude: 29.0146, longitude: 41.0697 } });
+    expect(textOf(result)).toMatch(/outside Istanbul.*aren't swapped/);
+  });
+
+  it("find_stops_near suggests a larger radius when nothing is close", async () => {
+    const { client, close } = await connect(fakeIettFetch().fetch);
+    cleanup = close;
+    const result = await client.callTool({ name: "find_stops_near", arguments: { latitude: 41.3, longitude: 28.3, radius_m: 100 } });
+    expect(textOf(result)).toContain("No İETT stops within 100 m");
   });
 });

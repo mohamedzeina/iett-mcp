@@ -3,7 +3,8 @@ import { z } from "zod";
 import { IettClient, type Line, type LineDirection, type Stop } from "./iett/client.js";
 import { IettError } from "./iett/soap.js";
 import { arrivalsAtStop, placeBuses, STALE_AFTER_SECONDS, type PlacedBus } from "./live.js";
-import { findLines, resolveLine, searchStops } from "./search.js";
+import { findLines, nearbyStops, resolveLine, searchStops } from "./search.js";
+import { isInIstanbul } from "./geo.js";
 import { normalize } from "./text.js";
 
 export const SERVER_NAME = "iett";
@@ -121,6 +122,45 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
           total,
           results,
         });
+      }),
+  );
+
+  server.registerTool(
+    "find_stops_near",
+    {
+      title: "Find İETT bus stops near a location",
+      description:
+        "Find Istanbul İETT bus stops near a latitude/longitude, nearest first, with walking-distance estimates. " +
+        "Use it when the user gives a place instead of a stop name: use coordinates you know for well-known places, " +
+        "or ones the user shares. Results include stop codes for get_live_buses.",
+      inputSchema: {
+        latitude: z.number().min(-90).max(90).describe("Latitude, e.g. 41.0369 for Taksim Square"),
+        longitude: z.number().min(-180).max(180).describe("Longitude, e.g. 28.9850 for Taksim Square"),
+        radius_m: z.number().int().min(50).max(2000).default(400).describe("Search radius in meters"),
+        limit: z.number().int().min(1).max(30).default(10).describe("Maximum stops to return"),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    ({ latitude, longitude, radius_m, limit }) =>
+      safely(async () => {
+        if (!isInIstanbul(latitude, longitude)) {
+          return ok(
+            `(${latitude}, ${longitude}) is outside Istanbul. İETT only serves Istanbul; check the coordinates, ` +
+              "and that latitude and longitude aren't swapped (Istanbul is around latitude 41, longitude 29).",
+            { total: 0, results: [] },
+          );
+        }
+        const { total, results } = nearbyStops(await client.getAllStops(), latitude, longitude, {
+          radiusM: radius_m,
+          limit,
+        });
+        if (total === 0) {
+          return ok(`No İETT stops within ${radius_m} m. Try a larger radius (up to 2000 m).`, { total, results });
+        }
+        // Walking at ~80 m/min; straight-line distance underestimates real routes a little.
+        const lines = results.map((s) => `${formatStop(s)} | ${s.distanceM} m (~${Math.max(1, Math.round(s.distanceM / 80))} min walk)`);
+        const more = total > results.length ? `\n(${total - results.length} more within ${radius_m} m.)` : "";
+        return ok(`${total} stop(s) within ${radius_m} m, nearest first:\n${lines.join("\n")}${more}`, { total, results });
       }),
   );
 
