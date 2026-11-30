@@ -1,0 +1,21 @@
+// Live check against the real İETT service: `npm run smoke`.
+// Not part of `npm test`, so CI doesn't depend on İETT being up.
+import { IettClient } from "../src/iett/client.js";
+import { findLines, searchStops } from "../src/search.js";
+
+const client = new IettClient();
+const t0 = Date.now();
+const [stops, lines] = await Promise.all([client.getAllStops(), client.getAllLines()]);
+console.log(`Downloaded ${stops.length} stops and ${lines.length} lines in ${Date.now() - t0} ms`);
+
+const kadikoy = searchStops(stops, "kadikoy", { limit: 3 });
+console.log(`"kadikoy" -> ${kadikoy.total} stops, top: ${kadikoy.results.map((s) => s.name).join(", ")}`);
+
+const line = findLines(lines, "500T", 1).results[0];
+console.log(`500T -> ${line ? `${line.name} (${line.lengthKm} km)` : "NOT FOUND"}`);
+
+if (stops.length < 1000 || lines.length < 100 || !line) {
+  console.error("Smoke test failed: data looks incomplete.");
+  process.exit(1);
+}
+console.log("Smoke test passed.");
