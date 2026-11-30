@@ -59,6 +59,13 @@ describe("MCP server", () => {
     expect(textOf(result)).toMatch(/HTTP 503.*try again/);
   });
 
+  it("search_stops explains queries with nothing to search for", async () => {
+    const { client, close } = await connect(fakeIettFetch().fetch);
+    cleanup = close;
+    const result = await client.callTool({ name: "search_stops", arguments: { query: "🚌🚌" } });
+    expect(textOf(result)).toContain("has no letters or digits");
+  });
+
   it("rejects invalid input", async () => {
     const { client, close } = await connect(fakeIettFetch().fetch);
     cleanup = close;

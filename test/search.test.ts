@@ -29,6 +29,10 @@ describe("searchStops", () => {
     expect(results.every((s) => s.district === "Arnavutköy")).toBe(true);
   });
 
+  it("matches nothing for queries without letters or digits", () => {
+    for (const q of ["%%", "🚌🚌", " - ", "..."]) expect(searchStops(stops, q, { limit: 10 }).total).toBe(0);
+  });
+
   it("respects the limit but reports the total", () => {
     const { total, results } = searchStops(stops, "zincirlikuyu", { limit: 1 });
     expect(results).toHaveLength(1);
@@ -47,6 +51,10 @@ describe("findLines", () => {
     const r = findLines(lines, "sariyer taksim", 10);
     expect(r.exact).toBe(false);
     expect(r.results.map((l) => l.code)).toEqual(["25G"]);
+  });
+
+  it("matches no lines for queries without letters or digits", () => {
+    expect(findLines(lines, "??", 10).total).toBe(0);
   });
 
   it("finds variants by code prefix", () => {

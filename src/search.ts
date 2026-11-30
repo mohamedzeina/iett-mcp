@@ -23,6 +23,8 @@ export interface StopSearchOptions {
 
 export function searchStops(stops: Stop[], query: string, opts: StopSearchOptions) {
   const qTokens = tokens(query);
+  // A query of only symbols or emoji has no tokens; without this it would match every stop.
+  if (qTokens.length === 0) return { total: 0, results: [] };
   const full = qTokens.join(" ");
   const district = opts.district ? normalize(opts.district) : null;
 
@@ -55,6 +57,7 @@ export function findLines(lines: Line[], query: string, limit: number) {
   const code = normalizeLineCode(query);
 
   const qTokens = tokens(query);
+  if (qTokens.length === 0) return { exact: false, total: 0, results: [] };
   const full = qTokens.join(" ");
   const matches = lines
     .map((line) => ({

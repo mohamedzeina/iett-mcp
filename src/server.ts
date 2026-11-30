@@ -121,6 +121,12 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
     },
     ({ query, district, limit }) =>
       safely(async () => {
+        if (!/[\p{L}\p{N}]/u.test(query)) {
+          return ok(`"${query}" has no letters or digits to search for. Use part of a stop name, e.g. "Kadıköy".`, {
+            total: 0,
+            results: [],
+          });
+        }
         const { total, results } = searchStops(await client.getAllStops(), query, { district, limit });
         if (total === 0) {
           const where = district ? ` in district "${district}"` : "";
