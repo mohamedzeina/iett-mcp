@@ -1,8 +1,9 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { IettClient, type Line, type Stop } from "./iett/client.js";
+import { IettClient, type Line, type LineDirection, type Stop } from "./iett/client.js";
 import { IettError } from "./iett/soap.js";
-import { findLines, searchStops } from "./search.js";
+import { findLines, resolveLine, searchStops } from "./search.js";
+import { normalize } from "./text.js";
 
 export const SERVER_NAME = "iett";
 export const SERVER_VERSION = "0.1.0";
@@ -45,6 +46,13 @@ function formatLine(l: Line): string {
   if (l.tripMinutes != null) parts.push(`~${l.tripMinutes} min per trip`);
   if (l.fare) parts.push(`fare: ${l.fare}`);
   return `- ${parts.join(" | ")}`;
+}
+
+function formatDirection(d: LineDirection): string {
+  const stops = d.stops.map(
+    (s, i) => `  ${i + 1}. ${s.name} (stop code ${s.code}${s.district ? `, ${s.district}` : ""})`,
+  );
+  return `${d.from} → ${d.to} (${d.stops.length} stops):\n${stops.join("\n")}`;
 }
 
 export function createServer(client: IettClient = new IettClient()): McpServer {
@@ -110,6 +118,60 @@ export function createServer(client: IettClient = new IettClient()): McpServer {
         const header = exact ? `Line ${results[0]!.code}:` : `Found ${total} line(s) matching "${line}":`;
         const more = total > results.length ? `\n(${total - results.length} more; narrow the query.)` : "";
         return ok(`${header}\n${results.map(formatLine).join("\n")}${more}`, { exact, total, results });
+      }),
+  );
+
+  server.registerTool(
+    "get_line_stops",
+    {
+      title: "Get the stops along an İETT bus line",
+      description:
+        "List the stops of an Istanbul İETT bus line in travel order, for each direction. " +
+        "Use it to check whether a line serves a stop, or how many stops lie between two places. " +
+        "Accepts line codes loosely ('78s' finds '78Ş'). Pass 'toward' to get only the direction heading to a place.",
+      inputSchema: {
+        line: z.string().trim().min(1).describe("Line code, e.g. '25G' or '500T'"),
+        toward: z
+          .string()
+          .trim()
+          .min(2)
+          .optional()
+          .describe("Only return the direction whose final stop matches this, e.g. 'Taksim'"),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    ({ line, toward }) =>
+      safely(async () => {
+        const lines = await client.getAllLines();
+        const match = resolveLine(lines, line);
+        if (!match) {
+          const similar = findLines(lines, line, 5).results;
+          const hint = similar.length ? ` Similar lines: ${similar.map((l) => l.code).join(", ")}.` : "";
+          return ok(`There is no İETT line with code "${line}".${hint} Use get_line_info to search by route name.`, {
+            line,
+            directions: [],
+          });
+        }
+
+        const { directions } = await client.getLineStops(match.code);
+        if (directions.length === 0) {
+          return ok(`İETT has no stop data for line ${match.code} (${match.name}) right now.`, {
+            line: match.code,
+            directions,
+          });
+        }
+
+        let shown = directions;
+        let note = "";
+        if (toward) {
+          const target = normalize(toward);
+          const filtered = directions.filter((d) => normalize(d.to).includes(target));
+          if (filtered.length) shown = filtered;
+          else note = `\n(No direction ends at "${toward}", so both are shown.)`;
+        }
+
+        const text = `Line ${match.code} (${match.name})${note}\n\n${shown.map(formatDirection).join("\n\n")}`;
+        return ok(text, { line: match.code, name: match.name, directions: shown });
       }),
   );
 

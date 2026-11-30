@@ -28,7 +28,7 @@ describe("MCP server", () => {
     const { client, close } = await connect(fakeIettFetch().fetch);
     cleanup = close;
     const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name).sort()).toEqual(["get_line_info", "search_stops"]);
+    expect(tools.map((t) => t.name).sort()).toEqual(["get_line_info", "get_line_stops", "search_stops"]);
     expect(tools.every((t) => t.annotations?.readOnlyHint === true)).toBe(true);
   });
 
@@ -77,5 +77,46 @@ describe("MCP server", () => {
     const result = await client.callTool({ name: "get_line_info", arguments: { line: "tuzla levent" } });
     expect(textOf(result)).toContain("500T: TUZLA ŞİFA MAHALLESİ - 4. LEVENT METRO");
     expect((result.structuredContent as { exact: boolean }).exact).toBe(false);
+  });
+
+  it("get_line_stops lists stops in order for both directions", async () => {
+    const { client, close } = await connect(fakeIettFetch().fetch);
+    cleanup = close;
+    const result = await client.callTool({ name: "get_line_stops", arguments: { line: "25g" } });
+    const text = textOf(result);
+    expect(text).toContain("Line 25G (SARIYER - TAKSİM)");
+    expect(text).toContain("SARIYER → TAKSİM (6 stops):\n  1. SARIYER (stop code");
+    expect(text).toContain("TAKSİM → SARIYER (6 stops):");
+  });
+
+  it("get_line_stops narrows to one direction with toward", async () => {
+    const { client, close } = await connect(fakeIettFetch().fetch);
+    cleanup = close;
+    const result = await client.callTool({ name: "get_line_stops", arguments: { line: "25G", toward: "sariyer" } });
+    const data = result.structuredContent as { directions: { to: string }[] };
+    expect(data.directions.map((d) => d.to)).toEqual(["SARIYER"]);
+    expect(textOf(result)).toContain("ZİNCİRLİKUYU (stop code 113352");
+  });
+
+  it("get_line_stops shows both directions when toward matches neither", async () => {
+    const { client, close } = await connect(fakeIettFetch().fetch);
+    cleanup = close;
+    const result = await client.callTool({ name: "get_line_stops", arguments: { line: "25G", toward: "Kadıköy" } });
+    expect(textOf(result)).toContain('No direction ends at "Kadıköy"');
+    expect((result.structuredContent as { directions: unknown[] }).directions).toHaveLength(2);
+  });
+
+  it("get_line_stops suggests similar lines for an unknown code", async () => {
+    const { client, close } = await connect(fakeIettFetch().fetch);
+    cleanup = close;
+    const result = await client.callTool({ name: "get_line_stops", arguments: { line: "500" } });
+    expect(textOf(result)).toMatch(/no İETT line with code "500"\. Similar lines: 500T/);
+  });
+
+  it("get_line_stops explains when İETT has no stop data", async () => {
+    const { client, close } = await connect(fakeIettFetch().fetch);
+    cleanup = close;
+    const result = await client.callTool({ name: "get_line_stops", arguments: { line: "500T" } });
+    expect(textOf(result)).toContain("İETT has no stop data for line 500T");
   });
 });
