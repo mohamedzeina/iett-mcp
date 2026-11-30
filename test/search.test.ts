@@ -1,0 +1,56 @@
+import { describe, expect, it } from "vitest";
+import { toLine, toStop, type RawLine, type RawStop } from "../src/iett/client.js";
+import { findLines, searchStops } from "../src/search.js";
+import { rawLines, rawStops } from "./helpers.js";
+
+const stops = (rawStops as RawStop[]).map(toStop);
+const lines = (rawLines as RawLine[]).map(toLine);
+
+describe("searchStops", () => {
+  it("matches without Turkish characters", () => {
+    const { results } = searchStops(stops, "zincirlikuyu", { limit: 10 });
+    expect(results.length).toBeGreaterThanOrEqual(3);
+    expect(results.every((s) => s.name.startsWith("ZİNCİRLİKUYU"))).toBe(true);
+  });
+
+  it("ranks the exact name first", () => {
+    const { results } = searchStops(stops, "Kadıköy", { limit: 10 });
+    expect(results[0]!.name).toBe("KADIKÖY");
+  });
+
+  it("requires every word to match", () => {
+    const { results } = searchStops(stops, "kadikoy belediye", { limit: 10 });
+    expect(results.map((s) => s.code)).toEqual([225022]);
+  });
+
+  it("filters by district, tolerating spelling differences", () => {
+    const { results } = searchStops(stops, "imrahor", { district: "Arnavutköy", limit: 10 });
+    expect(results.length).toBe(2);
+    expect(results.every((s) => s.district === "Arnavutköy")).toBe(true);
+  });
+
+  it("respects the limit but reports the total", () => {
+    const { total, results } = searchStops(stops, "zincirlikuyu", { limit: 1 });
+    expect(results).toHaveLength(1);
+    expect(total).toBeGreaterThan(1);
+  });
+});
+
+describe("findLines", () => {
+  it("finds a line by exact code, case-insensitively", () => {
+    const r = findLines(lines, "500t", 10);
+    expect(r.exact).toBe(true);
+    expect(r.results[0]!.name).toBe("TUZLA ŞİFA MAHALLESİ - 4. LEVENT METRO");
+  });
+
+  it("finds lines by place names in the route", () => {
+    const r = findLines(lines, "sariyer taksim", 10);
+    expect(r.exact).toBe(false);
+    expect(r.results.map((l) => l.code)).toEqual(["25G"]);
+  });
+
+  it("finds variants by code prefix", () => {
+    const r = findLines(lines, "500", 10);
+    expect(r.results.map((l) => l.code)).toContain("500T");
+  });
+});
