@@ -291,14 +291,23 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
 
         const t = now();
         if (stop_code == null) {
-          const groups = placeBuses(buses, route, t).filter((g) => g.buses.length);
+          const placed = placeBuses(buses, route, t);
+          const groups = placed.directions.filter((g) => g.buses.length);
           const text = groups
             .map((g) => `${g.from} → ${g.to} (${g.buses.length} bus${g.buses.length === 1 ? "" : "es"}):\n` +
               g.buses.map((b) => formatBus(b, g.totalStops)).join("\n"))
             .join("\n\n");
-          const unplaced = buses.length - groups.reduce((n, g) => n + g.buses.length, 0);
-          const extra = unplaced ? `\n\n(${unplaced} more bus(es) reported without a direction.)` : "";
-          return ok(`${title}: ${buses.length} bus(es) on the road.\n\n${text}${extra}`, { line: match.code, directions: groups });
+          const extra = placed.unmatched.length
+            ? `\n\nNot matched to this line's stop list (${placed.unmatched.length}):\n` +
+              placed.unmatched
+                .map((b) => `  - ${b.vehicle}${b.destination ? ` toward ${b.destination}` : ""}`)
+                .join("\n")
+            : "";
+          return ok(`${title}: ${buses.length} bus(es) on the road.\n\n${text}${extra}`, {
+            line: match.code,
+            directions: groups,
+            unmatched: placed.unmatched,
+          });
         }
 
         const arrivals = arrivalsAtStop(buses, route, stop_code, t);

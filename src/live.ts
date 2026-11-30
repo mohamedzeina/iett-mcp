@@ -36,18 +36,40 @@ function place(bus: LiveBus, dir: LineDirection | undefined, now: number): Place
   };
 }
 
+/**
+ * The route direction a bus is on. Usually its reported direction, but some
+ * loop lines report buses (and timetables) for a direction their stop list
+ * doesn't have; then use the direction that contains the bus's nearest stop.
+ */
+export function directionFor(bus: LiveBus, route: LineStops): LineDirection | undefined {
+  return (
+    route.directions.find((d) => d.direction === bus.direction) ??
+    route.directions.find((d) => d.stops.some((s) => s.code === bus.nearestStopCode))
+  );
+}
+
+export interface PlacedBuses {
+  directions: DirectionBuses[];
+  /** Buses that couldn't be matched to any direction of the route. */
+  unmatched: LiveBus[];
+}
+
 /** Group buses by direction and order them along the route (furthest along first). */
-export function placeBuses(buses: LiveBus[], route: LineStops, now: number): DirectionBuses[] {
-  return route.directions.map((dir) => ({
-    direction: dir.direction,
-    from: dir.from,
-    to: dir.to,
-    totalStops: dir.stops.length,
-    buses: buses
-      .filter((b) => b.direction === dir.direction)
-      .map((b) => place(b, dir, now))
-      .sort((a, b) => (b.stopNumber ?? -1) - (a.stopNumber ?? -1)),
-  }));
+export function placeBuses(buses: LiveBus[], route: LineStops, now: number): PlacedBuses {
+  const dirOf = new Map(buses.map((b) => [b, directionFor(b, route)]));
+  return {
+    directions: route.directions.map((dir) => ({
+      direction: dir.direction,
+      from: dir.from,
+      to: dir.to,
+      totalStops: dir.stops.length,
+      buses: buses
+        .filter((b) => dirOf.get(b) === dir)
+        .map((b) => place(b, dir, now))
+        .sort((a, b) => (b.stopNumber ?? -1) - (a.stopNumber ?? -1)),
+    })),
+    unmatched: buses.filter((b) => !dirOf.get(b)),
+  };
 }
 
 export interface ApproachingBus extends PlacedBus {
@@ -82,7 +104,7 @@ export function arrivalsAtStop(buses: LiveBus[], route: LineStops, stopCode: num
     const targets = dir.stops.flatMap((s, i) => (s.code === stopCode ? [i] : []));
     if (targets.length === 0) return [];
     const approaching = buses
-      .filter((b) => b.direction === dir.direction)
+      .filter((b) => directionFor(b, route) === dir)
       .map((b) => place(b, dir, now))
       .flatMap((b) => {
         if (b.stopNumber == null) return [];

@@ -10,7 +10,8 @@ const route = await new IettClient({ fetch: fakeIettFetch().fetch }).getLineStop
 
 describe("placeBuses", () => {
   it("groups buses by direction and places them on the route", () => {
-    const [outbound, inbound] = placeBuses(buses, route, NOW);
+    const { directions: [outbound, inbound], unmatched } = placeBuses(buses, route, NOW);
+    expect(unmatched).toEqual([]);
     expect(outbound).toMatchObject({ from: "SARIYER", to: "TAKSİM", totalStops: 6 });
     expect(outbound!.buses.map((b) => [b.vehicle, b.stopNumber, b.nearestStopName])).toEqual([
       ["A-103", 2, "YUSUF ZİYA STADI"],
@@ -23,13 +24,13 @@ describe("placeBuses", () => {
   });
 
   it("computes how old each position report is", () => {
-    const inbound = placeBuses(buses, route, NOW)[1]!;
+    const inbound = placeBuses(buses, route, NOW).directions[1]!;
     expect(inbound.buses.map((b) => b.ageSeconds)).toEqual([10, 30]);
   });
 
   it("keeps buses whose nearest stop isn't on the route, without a position", () => {
     const lost = toLiveBus({ ...rawLive25G[0]!, yakinDurakKodu: "999999" });
-    const inbound = placeBuses([lost], route, NOW)[1]!;
+    const inbound = placeBuses([lost], route, NOW).directions[1]!;
     expect(inbound.buses[0]).toMatchObject({ vehicle: "A-101", stopNumber: null, nearestStopName: null });
   });
 });
@@ -100,5 +101,19 @@ describe("arrivalsAtStop on a loop line", () => {
   it("still handles a stop in the middle of the loop", () => {
     const [arrivals] = arrivalsAtStop([bus("at-B", 101), bus("at-D", 103)], loop, 102, NOW);
     expect(arrivals!.approaching.map((b) => [b.vehicle, b.stopsAway])).toEqual([["at-B", 1]]);
+  });
+
+  it("places a bus whose reported direction the route doesn't have, by its nearest stop", () => {
+    // Like UK: İETT reports some buses as "D", but the stop list only has "G".
+    const odd = { ...bus("odd-D", 102), direction: "D" };
+    const { directions, unmatched } = placeBuses([odd], loop, NOW);
+    expect(directions[0]!.buses.map((b) => [b.vehicle, b.stopNumber])).toEqual([["odd-D", 3]]);
+    expect(unmatched).toEqual([]);
+    expect(arrivalsAtStop([odd], loop, 100, NOW)[0]!.approaching.map((b) => b.stopsAway)).toEqual([2]);
+  });
+
+  it("reports buses it can't match at all instead of dropping them", () => {
+    const lost = { ...bus("lost", 999), direction: null };
+    expect(placeBuses([lost], loop, NOW).unmatched.map((b) => b.vehicle)).toEqual(["lost"]);
   });
 });
