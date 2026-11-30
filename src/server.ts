@@ -119,9 +119,12 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
         "Search Istanbul İETT bus stops by name, optionally within a district. " +
         "Matching ignores Turkish accents and case, so 'kadikoy' finds 'KADIKÖY'. " +
         "Many places have several stops (one per direction); each result says which way its buses go. " +
-        "Returns stop codes, which other tools accept.",
+        "Every word of the query must appear in the stop's official name, and names are inconsistent: " +
+        "'BOSTANCI İSKELE' includes 'iskele' (pier), but Kadıköy's pier stops are just 'KADIKÖY'. So search the " +
+        "place name alone first and add words only to narrow down. For a landmark, find_stops_near with its " +
+        "coordinates is often better. Returns stop codes, which other tools accept.",
       inputSchema: {
-        query: z.string().trim().min(2).max(MAX_TEXT).describe("Stop name or part of it, e.g. 'Zincirlikuyu' or 'Kadıköy iskele'"),
+        query: z.string().trim().min(2).max(MAX_TEXT).describe("Stop name or part of it, e.g. 'Zincirlikuyu' or 'Kadıköy'"),
         district: z.string().trim().min(2).max(MAX_TEXT).optional().describe("Limit to a district (ilçe), e.g. 'Beşiktaş'"),
         limit: z.number().int().min(1).max(50).default(10).describe("Maximum results to return"),
       },
