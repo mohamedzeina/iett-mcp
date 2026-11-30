@@ -234,6 +234,20 @@ describe("malformed İETT data", () => {
     expect(buses.map((b) => [b.vehicle, b.lat])).toEqual([["B-1", null]]);
   });
 
+  it("doesn't cache an empty stop or line list", async () => {
+    let empty = true;
+    const fake = fakeIettFetch();
+    const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+      const op = String((init?.headers as Record<string, string>).SOAPAction).replace(/"/g, "").split("/").pop()!;
+      return empty ? new Response(soapResponse(op, [])) : fake.fetch(url, init);
+    }) as typeof fetch;
+    const client = new IettClient({ fetch: fetchImpl, retries: 0 });
+    await expect(client.getAllStops()).rejects.toThrow("İETT returned no stops");
+    await expect(client.getAllLines()).rejects.toThrow("İETT returned no bus lines");
+    empty = false;
+    await expect(client.getAllStops()).resolves.not.toHaveLength(0);
+  });
+
   it("reports a clear error when İETT sends something other than a list", async () => {
     for (const data of [{ error: "x" }, "text", null]) {
       const client = new IettClient({ fetch: respond("GetDurak_json", data) });

@@ -31,6 +31,12 @@ describe("parseSoapJson", () => {
     );
   });
 
+  it("rejects a response that was cut off, instead of reading it as empty", () => {
+    const full = soapResponse("GetDurak_json", [{ SDURAKKODU: 1 }]);
+    expect(() => parseSoapJson("GetDurak_json", full.slice(0, full.indexOf("</GetDurak_jsonResult>")))).toThrow(/cut off/);
+    expect(() => parseSoapJson("GetDurak_json", full.slice(0, full.indexOf("<GetDurak_jsonResult>")))).toThrow(/cut off/);
+  });
+
   it("returns an empty list for an empty result", () => {
     const empty = '<GetHat_jsonResponse xmlns="http://tempuri.org/"><GetHat_jsonResult></GetHat_jsonResult></GetHat_jsonResponse>';
     const selfClosing = '<GetHat_jsonResponse xmlns="http://tempuri.org/"><GetHat_jsonResult /></GetHat_jsonResponse>';
@@ -118,6 +124,11 @@ describe("parseDataSetRows", () => {
       { HATKODU: "25G", DURAKADI: "A & B", ILCEADI: "" },
       { HATKODU: "25G", DURAKADI: "TAKSİM" },
     ]);
+  });
+
+  it("rejects a data set that was cut off mid-way", () => {
+    const xml = wrap('<NewDataSet xmlns=""><Table><HATKODU>25G</HATKODU></Table><Table><HATKO');
+    expect(() => parseDataSetRows(xml)).toThrow(/cut off/);
   });
 
   it("returns no rows for an empty data set", () => {

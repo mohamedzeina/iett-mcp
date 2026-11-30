@@ -289,7 +289,10 @@ export class IettClient {
   getAllStops(): Promise<Stop[]> {
     this.stops = this.cached(this.stops, async () => {
       const raw = await callSoapJson<RawStop[]>(ROUTE_SERVICE, "GetDurak_json", { DurakKodu: "" }, this.opts);
-      return mapRecords(raw, isValidStop, toStop);
+      const stops = mapRecords(raw, isValidStop, toStop);
+      // İETT always has thousands of stops; an empty list means trouble, and caching it would hide every stop for 12h.
+      if (stops.length === 0) throw new IettError("İETT returned no stops; its service may be having problems.", true);
+      return stops;
     });
     return this.stops.value;
   }
@@ -297,7 +300,9 @@ export class IettClient {
   getAllLines(): Promise<Line[]> {
     this.lines = this.cached(this.lines, async () => {
       const raw = await callSoapJson<RawLine[]>(ROUTE_SERVICE, "GetHat_json", { HatKodu: "" }, this.opts);
-      return mapRecords(raw, isValidLine, toLine);
+      const lines = mapRecords(raw, isValidLine, toLine);
+      if (lines.length === 0) throw new IettError("İETT returned no bus lines; its service may be having problems.", true);
+      return lines;
     });
     return this.lines.value;
   }

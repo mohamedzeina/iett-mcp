@@ -69,6 +69,8 @@ export function buildEnvelope(operation: string, params: Record<string, string>)
 }
 
 /** Extract and parse the JSON payload of a SOAP response. Throws IettError on faults. */
+const truncated = () => new IettError("İETT's response was cut off before the end.", true);
+
 export function parseSoapJson<T>(operation: string, xml: string): T {
   const fault = xml.match(/<faultstring>([\s\S]*?)<\/faultstring>/);
   if (fault) throw new IettError(`İETT service error: ${decodeXml(fault[1]!).trim()}`);
@@ -77,9 +79,15 @@ export function parseSoapJson<T>(operation: string, xml: string): T {
   const close = `</${operation}Result>`;
   const start = xml.indexOf(open);
   const end = xml.indexOf(close, start);
-  if (start === -1 || end === -1) {
-    // An empty result is serialized as a self-closing tag, or omitted entirely.
-    if (xml.includes(`<${operation}Response`)) return [] as T;
+  // The result started but never ended: the download was cut off. Treating
+  // this as "no data" would cache an empty list for hours.
+  if (start !== -1 && end === -1) throw truncated();
+  if (start === -1) {
+    // A genuinely empty result is a self-closing tag, or a complete response without one.
+    const selfClosing = new RegExp(`<${operation}Result\\s*/>`).test(xml);
+    const complete = xml.includes(`</${operation}Response>`) || new RegExp(`<${operation}Response[^>]*/>`).test(xml);
+    if (selfClosing || complete) return [] as T;
+    if (xml.includes(`<${operation}Response`)) throw truncated();
     throw new IettError("Unexpected response from İETT (no result element).");
   }
 
@@ -102,6 +110,8 @@ export function parseDataSetRows(xml: string): DataSetRow[] {
   const fault = xml.match(/<faultstring>([\s\S]*?)<\/faultstring>/);
   if (fault) throw new IettError(`İETT service error: ${decodeXml(fault[1]!).trim()}`);
   if (!xml.includes("NewDataSet")) throw new IettError("Unexpected response from İETT (no data set).");
+  // Without the closing tag we'd silently return only the rows that arrived.
+  if (!xml.includes("</NewDataSet>") && !/<NewDataSet[^>]*\/>/.test(xml)) throw truncated();
 
   const rows: DataSetRow[] = [];
   for (const [, body] of xml.matchAll(/<Table>([\s\S]*?)<\/Table>/g)) {
