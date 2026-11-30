@@ -66,6 +66,18 @@ describe("MCP server", () => {
     expect(textOf(result)).toContain("has no letters or digits");
   });
 
+  it("rejects oversized text input", async () => {
+    const { client, close } = await connect(fakeIettFetch().fetch);
+    cleanup = close;
+    for (const [name, args] of [
+      ["search_stops", { query: "a".repeat(10_000) }],
+      ["get_line_info", { line: "5".repeat(101) }],
+      ["get_timetable", { line: "500T", toward: "x".repeat(500) }],
+    ] as const) {
+      expect((await client.callTool({ name, arguments: args })).isError).toBe(true);
+    }
+  });
+
   it("rejects invalid input", async () => {
     const { client, close } = await connect(fakeIettFetch().fetch);
     cleanup = close;

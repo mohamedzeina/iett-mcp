@@ -12,6 +12,9 @@ import { normalize } from "./text.js";
 export const SERVER_NAME = "iett";
 export const SERVER_VERSION = "0.1.0";
 
+/** Longer than any real stop name, district or line code; stops huge inputs from being searched. */
+const MAX_TEXT = 100;
+
 type ToolResult = {
   content: { type: "text"; text: string }[];
   structuredContent?: Record<string, unknown>;
@@ -118,8 +121,8 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
         "Many places have several stops (one per direction); each result says which way its buses go. " +
         "Returns stop codes, which other tools accept.",
       inputSchema: {
-        query: z.string().trim().min(2).describe("Stop name or part of it, e.g. 'Zincirlikuyu' or 'Kadıköy iskele'"),
-        district: z.string().trim().min(2).optional().describe("Limit to a district (ilçe), e.g. 'Beşiktaş'"),
+        query: z.string().trim().min(2).max(MAX_TEXT).describe("Stop name or part of it, e.g. 'Zincirlikuyu' or 'Kadıköy iskele'"),
+        district: z.string().trim().min(2).max(MAX_TEXT).optional().describe("Limit to a district (ilçe), e.g. 'Beşiktaş'"),
         limit: z.number().int().min(1).max(50).default(10).describe("Maximum results to return"),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
@@ -196,7 +199,7 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
         "(e.g. 'Sarıyer Taksim'). Returns the route endpoints, length, typical trip time and fare type. " +
         "Note: route names only list a line's two ends, not every stop along the way.",
       inputSchema: {
-        line: z.string().trim().min(1).describe("Line code like '500T', or place names from the route"),
+        line: z.string().trim().min(1).max(MAX_TEXT).describe("Line code like '500T', or place names from the route"),
         limit: z.number().int().min(1).max(30).default(10).describe("Maximum lines when searching by name"),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
@@ -225,11 +228,11 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
         "Use it to check whether a line serves a stop, or how many stops lie between two places. " +
         "Accepts line codes loosely ('78s' finds '78Ş'). Pass 'toward' to get only the direction heading to a place.",
       inputSchema: {
-        line: z.string().trim().min(1).describe("Line code, e.g. '25G' or '500T'"),
+        line: z.string().trim().min(1).max(MAX_TEXT).describe("Line code, e.g. '25G' or '500T'"),
         toward: z
           .string()
           .trim()
-          .min(2)
+          .min(2).max(MAX_TEXT)
           .optional()
           .describe("Only return the direction whose final stop matches this, e.g. 'Taksim'"),
       },
@@ -273,7 +276,7 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
         "each one is, which answers 'is my bus close?'. Positions come from İETT's fleet tracking and can lag; " +
         "some lines have no tracked buses. İETT limits this data to about 100 requests per hour, so avoid polling.",
       inputSchema: {
-        line: z.string().trim().min(1).describe("Line code, e.g. '500T' or '15F'"),
+        line: z.string().trim().min(1).max(MAX_TEXT).describe("Line code, e.g. '500T' or '15F'"),
         stop_code: z.number().int().positive().optional().describe("Stop code from search_stops, e.g. 113352"),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
@@ -350,9 +353,9 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
         "'full' for every departure. Times are at the starting stop, not at stops along the way: to see whether a " +
         "bus is close to a stop, use get_live_buses. Public holidays may run a different schedule.",
       inputSchema: {
-        line: z.string().trim().min(1).describe("Line code, e.g. '500T'"),
+        line: z.string().trim().min(1).max(MAX_TEXT).describe("Line code, e.g. '500T'"),
         day: z.enum(["today", "weekday", "saturday", "sunday"]).default("today").describe("Which schedule to show"),
-        toward: z.string().trim().min(2).optional().describe("Only the direction heading to this place, e.g. 'Levent'"),
+        toward: z.string().trim().min(2).max(MAX_TEXT).optional().describe("Only the direction heading to this place, e.g. 'Levent'"),
         full: z.boolean().default(false).describe("List every departure, grouped by hour"),
         count: z.number().int().min(1).max(20).default(5).describe("How many upcoming departures to show for today"),
       },
