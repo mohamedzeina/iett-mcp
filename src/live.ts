@@ -59,7 +59,10 @@ export interface StopArrivals {
   direction: string;
   to: string;
   stopName: string;
+  /** Position of the stop on the route; the first one if it appears more than once (e.g. a loop's terminal). */
   stopNumber: number;
+  /** Every position of the stop on the route, e.g. [1, 29] for a loop's terminal. */
+  stopNumbers: number[];
   /** Buses that haven't passed the stop yet, nearest first. */
   approaching: ApproachingBus[];
 }
@@ -68,17 +71,35 @@ export interface StopArrivals {
  * For each direction that serves `stopCode`, list the buses that have not
  * passed it yet and how many stops away they are. Empty if the line doesn't
  * serve the stop.
+ *
+ * A stop can appear more than once on a route: a loop line starts and ends at
+ * the same terminal, and some routes pass a stop twice. Each bus counts toward
+ * the next occurrence ahead of it, so a bus halfway round a loop is still
+ * "coming" to the terminal.
  */
 export function arrivalsAtStop(buses: LiveBus[], route: LineStops, stopCode: number, now: number): StopArrivals[] {
   return route.directions.flatMap((dir) => {
-    const target = dir.stops.findIndex((s) => s.code === stopCode);
-    if (target === -1) return [];
+    const targets = dir.stops.flatMap((s, i) => (s.code === stopCode ? [i] : []));
+    if (targets.length === 0) return [];
     const approaching = buses
       .filter((b) => b.direction === dir.direction)
       .map((b) => place(b, dir, now))
-      .filter((b): b is PlacedBus & { stopNumber: number } => b.stopNumber != null && b.stopNumber - 1 <= target)
-      .map((b) => ({ ...b, stopsAway: target - (b.stopNumber - 1) }))
+      .flatMap((b) => {
+        if (b.stopNumber == null) return [];
+        const at = b.stopNumber - 1;
+        const next = targets.find((t) => t >= at);
+        return next == null ? [] : [{ ...b, stopsAway: next - at }];
+      })
       .sort((a, b) => a.stopsAway - b.stopsAway);
-    return [{ direction: dir.direction, to: dir.to, stopName: dir.stops[target]!.name, stopNumber: target + 1, approaching }];
+    return [
+      {
+        direction: dir.direction,
+        to: dir.to,
+        stopName: dir.stops[targets[0]!]!.name,
+        stopNumber: targets[0]! + 1,
+        stopNumbers: targets.map((t) => t + 1),
+        approaching,
+      },
+    ];
   });
 }

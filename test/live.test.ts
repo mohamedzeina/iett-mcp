@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { IettClient, toLiveBus } from "../src/iett/client.js";
 import { arrivalsAtStop, placeBuses } from "../src/live.js";
+import type { LineStops, LiveBus } from "../src/iett/client.js";
 import { fakeIettFetch, rawLive25G } from "./helpers.js";
 
 const NOW = Date.parse("2026-11-30T15:55:00+03:00");
@@ -52,5 +53,52 @@ describe("arrivalsAtStop", () => {
 
   it("returns nothing for a stop the line doesn't serve", () => {
     expect(arrivalsAtStop(buses, route, 403031, NOW)).toEqual([]);
+  });
+});
+
+describe("arrivalsAtStop on a loop line", () => {
+  // Like FB1: one direction that starts and ends at the same terminal (A).
+  const loop: LineStops = {
+    line: "L1",
+    directions: [
+      {
+        direction: "G",
+        from: "A",
+        to: "A",
+        stops: ["A", "B", "C", "D", "A"].map((name, i) => ({
+          sequence: i + 1,
+          code: name === "A" ? 100 : 100 + i,
+          name,
+          district: null,
+          lat: null,
+          lon: null,
+        })),
+      },
+    ],
+  };
+  const bus = (vehicle: string, stop: number): LiveBus => ({
+    vehicle,
+    line: "L1",
+    direction: "G",
+    destination: "A",
+    lat: null,
+    lon: null,
+    nearestStopCode: stop,
+    updatedAt: null,
+  });
+
+  it("counts buses still going round toward the terminal", () => {
+    const [arrivals] = arrivalsAtStop([bus("at-B", 101), bus("at-D", 103), bus("at-A", 100)], loop, 100, NOW);
+    expect(arrivals!.stopNumbers).toEqual([1, 5]);
+    expect(arrivals!.approaching.map((b) => [b.vehicle, b.stopsAway])).toEqual([
+      ["at-A", 0],
+      ["at-D", 1],
+      ["at-B", 3],
+    ]);
+  });
+
+  it("still handles a stop in the middle of the loop", () => {
+    const [arrivals] = arrivalsAtStop([bus("at-B", 101), bus("at-D", 103)], loop, 102, NOW);
+    expect(arrivals!.approaching.map((b) => [b.vehicle, b.stopsAway])).toEqual([["at-B", 1]]);
   });
 });
