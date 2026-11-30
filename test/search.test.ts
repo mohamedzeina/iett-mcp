@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { toLine, toStop, type RawLine, type RawStop } from "../src/iett/client.js";
-import { findLines, searchStops } from "../src/search.js";
+import { findLines, resolveLine, searchStops } from "../src/search.js";
 import { rawLines, rawStops } from "./helpers.js";
 
 const stops = (rawStops as RawStop[]).map(toStop);
@@ -52,5 +52,24 @@ describe("findLines", () => {
   it("finds variants by code prefix", () => {
     const r = findLines(lines, "500", 10);
     expect(r.results.map((l) => l.code)).toContain("500T");
+  });
+});
+
+describe("resolveLine", () => {
+  const coded = [
+    { code: "78Ş", name: "A - B", fare: null, lengthKm: null, tripMinutes: null },
+    { code: "E-10", name: "C - D", fare: null, lengthKm: null, tripMinutes: null },
+  ];
+
+  it("matches codes typed without Turkish letters or hyphens", () => {
+    expect(resolveLine(coded, "78s")?.code).toBe("78Ş");
+    expect(resolveLine(coded, "78Ş")?.code).toBe("78Ş");
+    expect(resolveLine(coded, "e10")?.code).toBe("E-10");
+    expect(resolveLine(coded, "E 10")?.code).toBe("E-10");
+  });
+
+  it("returns undefined for unknown codes", () => {
+    expect(resolveLine(coded, "999X")).toBeUndefined();
+    expect(resolveLine(coded, " ")).toBeUndefined();
   });
 });

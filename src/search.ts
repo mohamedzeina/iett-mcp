@@ -37,10 +37,21 @@ export function searchStops(stops: Stop[], query: string, opts: StopSearchOption
   };
 }
 
+/** Compare line codes loosely: "78s" matches "78Ş", "e10" matches "E-10". */
+export function normalizeLineCode(code: string): string {
+  return normalize(code).replace(/ /g, "");
+}
+
+/** Find the line whose code matches `input`, ignoring case, Turkish letters and hyphens. */
+export function resolveLine(lines: Line[], input: string): Line | undefined {
+  const code = normalizeLineCode(input);
+  return code ? lines.find((l) => normalizeLineCode(l.code) === code) : undefined;
+}
+
 export function findLines(lines: Line[], query: string, limit: number) {
-  const code = query.trim().toLocaleUpperCase("tr-TR").replace(/\s+/g, "");
-  const exact = lines.find((l) => l.code.toLocaleUpperCase("tr-TR") === code);
+  const exact = resolveLine(lines, query);
   if (exact) return { exact: true, total: 1, results: [exact] };
+  const code = normalizeLineCode(query);
 
   const qTokens = tokens(query);
   const full = qTokens.join(" ");
@@ -48,7 +59,7 @@ export function findLines(lines: Line[], query: string, limit: number) {
     .map((line) => ({
       line,
       // Codes like "500" should also surface "500T", "500L"...
-      score: Math.max(score(line.name, qTokens, full), line.code.startsWith(code) && code ? 60 : 0),
+      score: Math.max(score(line.name, qTokens, full), code && normalizeLineCode(line.code).startsWith(code) ? 60 : 0),
     }))
     .filter((m) => m.score > 0)
     .sort((a, b) => b.score - a.score || a.line.code.localeCompare(b.line.code, "tr", { numeric: true }));
