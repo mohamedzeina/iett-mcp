@@ -11,6 +11,9 @@ import { findLines, nearbyStops, normalizeLineCode, routeEnds, searchStops } fro
 import { normalize } from "../src/text.js";
 import { soapResponse } from "./helpers.js";
 
+// 100 cases per property by default; run deeper with e.g. FC_NUM_RUNS=5000 npm test.
+fc.configureGlobal({ numRuns: Number(process.env.FC_NUM_RUNS) || 100 });
+
 const anyText = fc.string({ unit: "grapheme", maxLength: 60 });
 const turkishish = fc.string({
   unit: fc.constantFrom(..."abcçdefgğhıijklmnoöprsştuüvyzABCÇDEFGĞHIİJKLMNOÖPRSŞTUÜVYZ0123456789 -./'"),
