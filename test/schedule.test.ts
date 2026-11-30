@@ -45,6 +45,13 @@ describe("serviceDay", () => {
     expect(serviceDay(["07:00", "07:30", "07:15", "08:00"])).toEqual([420, 435, 450, 480]);
   });
 
+  it("wraps past midnight only once", () => {
+    // A daytime time listed after the after-midnight ones (e.g. an appended route
+    // variant) stays on its own day instead of moving to tomorrow.
+    expect(serviceDay(["05:40", "23:45", "00:00", "00:20", "07:15"])).toEqual([340, 435, 1425, 1440, 1460]);
+    expect(serviceDay(["12:01", "00:00", "12:01", "00:00"])).toEqual([721, 1440]);
+  });
+
   it("handles empty and single-departure days", () => {
     expect(serviceDay([])).toEqual([]);
     expect(serviceDay(["12:00"])).toEqual([720]);

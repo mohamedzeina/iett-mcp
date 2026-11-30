@@ -40,19 +40,26 @@ export function formatMinutes(m: number): string {
  *
  * A "largest gap" rule fails here: lines that only run mornings and evenings
  * have a bigger gap at midday than overnight.
+ *
+ * A service day wraps at most once and spans less than 24 hours: after the
+ * wrap, only times earlier than the day's first departure are after midnight.
+ * A daytime time listed late (e.g. a route variant appended at the end) keeps
+ * its own day instead of being pushed to tomorrow.
  */
 export function serviceDay(timesInIettOrder: string[]): number[] {
-  let offset = 0;
   let latest = -Infinity;
+  let dayStart = Infinity;
+  let wrapped = false;
   const out = new Set<number>();
   for (const t of timesInIettOrder.map(toMinutes)) {
-    let m = t + offset;
-    if (m < latest - DAY / 2) {
-      offset += DAY;
-      m += DAY;
+    if (!wrapped && t < latest - DAY / 2) wrapped = true;
+    if (!wrapped) {
+      dayStart = Math.min(dayStart, t);
+      latest = Math.max(latest, t);
+      out.add(t);
+    } else {
+      out.add(t < dayStart ? t + DAY : t);
     }
-    latest = Math.max(latest, m);
-    out.add(m);
   }
   return [...out].sort((a, b) => a - b);
 }
