@@ -1,0 +1,79 @@
+import { describe, expect, it } from "vitest";
+import { buildEnvelope, callSoapJson, IettError, parseSoapJson } from "../src/iett/soap.js";
+import { soapFault, soapResponse } from "./helpers.js";
+
+describe("buildEnvelope", () => {
+  it("escapes parameter values so input can't break the XML", () => {
+    const xml = buildEnvelope("GetHat_json", { HatKodu: "<x>&'\"" });
+    expect(xml).toContain("<HatKodu>&lt;x&gt;&amp;&apos;&quot;</HatKodu>");
+    expect(xml).toContain('<GetHat_json xmlns="http://tempuri.org/">');
+  });
+});
+
+describe("parseSoapJson", () => {
+  it("extracts and parses the JSON result", () => {
+    const data = [{ SHATKODU: "500T", SHATADI: "TUZLA - 4. LEVENT" }];
+    expect(parseSoapJson("GetHat_json", soapResponse("GetHat_json", data))).toEqual(data);
+  });
+
+  it("turns SOAP faults into IettError", () => {
+    expect(() => parseSoapJson("GetDurak_json", soapFault("Object reference not set"))).toThrow(
+      /Object reference not set/,
+    );
+  });
+
+  it("returns an empty list for an empty result", () => {
+    const empty = '<GetHat_jsonResponse xmlns="http://tempuri.org/"><GetHat_jsonResult></GetHat_jsonResult></GetHat_jsonResponse>';
+    const selfClosing = '<GetHat_jsonResponse xmlns="http://tempuri.org/"><GetHat_jsonResult /></GetHat_jsonResponse>';
+    expect(parseSoapJson("GetHat_json", empty)).toEqual([]);
+    expect(parseSoapJson("GetHat_json", selfClosing)).toEqual([]);
+  });
+});
+
+describe("callSoapJson", () => {
+  it("sends the SOAPAction header and parses the response", async () => {
+    let seen: RequestInit | undefined;
+    const fetchStub = (async (_url: unknown, init?: RequestInit) => {
+      seen = init;
+      return new Response(soapResponse("GetHat_json", [{ SHATKODU: "25G" }]));
+    }) as typeof fetch;
+
+    const result = await callSoapJson("Svc.asmx", "GetHat_json", { HatKodu: "25G" }, { fetch: fetchStub });
+    expect(result).toEqual([{ SHATKODU: "25G" }]);
+    expect((seen?.headers as Record<string, string>).SOAPAction).toBe('"http://tempuri.org/GetHat_json"');
+  });
+
+  it("retries once on a 503, then succeeds", async () => {
+    let calls = 0;
+    const fetchStub = (async () => {
+      calls++;
+      return calls === 1
+        ? new Response("busy", { status: 503 })
+        : new Response(soapResponse("GetHat_json", []));
+    }) as typeof fetch;
+
+    await expect(callSoapJson("Svc.asmx", "GetHat_json", {}, { fetch: fetchStub })).resolves.toEqual([]);
+    expect(calls).toBe(2);
+  });
+
+  it("does not retry SOAP faults", async () => {
+    let calls = 0;
+    const fetchStub = (async () => {
+      calls++;
+      return new Response(soapFault("bad input"), { status: 500 });
+    }) as typeof fetch;
+
+    await expect(callSoapJson("Svc.asmx", "GetHat_json", {}, { fetch: fetchStub })).rejects.toBeInstanceOf(IettError);
+    expect(calls).toBe(1);
+  });
+
+  it("wraps network errors after retries", async () => {
+    const fetchStub = (async () => {
+      throw new TypeError("fetch failed");
+    }) as typeof fetch;
+
+    await expect(callSoapJson("Svc.asmx", "GetHat_json", {}, { fetch: fetchStub, retries: 0 })).rejects.toThrow(
+      /Could not reach İETT \(fetch failed\)/,
+    );
+  });
+});

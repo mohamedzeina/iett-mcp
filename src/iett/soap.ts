@@ -1,0 +1,127 @@
+/**
+ * Minimal client for İETT's SOAP web services.
+ *
+ * İETT exposes ASP.NET .asmx services whose `*_json` operations return a JSON
+ * string wrapped inside a SOAP envelope. We send the envelope, pull out the
+ * `<{Operation}Result>` element, decode XML entities and parse the JSON.
+ */
+
+export const IETT_BASE_URL = "https://api.ibb.gov.tr/iett";
+const SOAP_NAMESPACE = "http://tempuri.org/";
+
+export class IettError extends Error {
+  constructor(message: string, readonly retryable = false) {
+    super(message);
+    this.name = "IettError";
+  }
+}
+
+export interface SoapOptions {
+  fetch?: typeof fetch;
+  timeoutMs?: number;
+  /** Extra attempts after the first one, for network errors and 5xx responses. */
+  retries?: number;
+}
+
+const XML_ESCAPES: Record<string, string> = {
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&quot;",
+  "'": "&apos;",
+};
+
+export function escapeXml(value: string): string {
+  return value.replace(/[&<>"']/g, (c) => XML_ESCAPES[c]!);
+}
+
+export function decodeXml(value: string): string {
+  return value
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(Number(dec)))
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, "&");
+}
+
+export function buildEnvelope(operation: string, params: Record<string, string>): string {
+  const body = Object.entries(params)
+    .map(([k, v]) => `<${k}>${escapeXml(v)}</${k}>`)
+    .join("");
+  return (
+    '<?xml version="1.0" encoding="utf-8"?>' +
+    '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">' +
+    `<soap:Body><${operation} xmlns="${SOAP_NAMESPACE}">${body}</${operation}></soap:Body>` +
+    "</soap:Envelope>"
+  );
+}
+
+/** Extract and parse the JSON payload of a SOAP response. Throws IettError on faults. */
+export function parseSoapJson<T>(operation: string, xml: string): T {
+  const fault = xml.match(/<faultstring>([\s\S]*?)<\/faultstring>/);
+  if (fault) throw new IettError(`İETT service error: ${decodeXml(fault[1]!).trim()}`);
+
+  const open = `<${operation}Result>`;
+  const close = `</${operation}Result>`;
+  const start = xml.indexOf(open);
+  const end = xml.indexOf(close, start);
+  if (start === -1 || end === -1) {
+    // An empty result is serialized as a self-closing tag, or omitted entirely.
+    if (xml.includes(`<${operation}Response`)) return [] as T;
+    throw new IettError("Unexpected response from İETT (no result element).");
+  }
+
+  const payload = decodeXml(xml.slice(start + open.length, end)).trim();
+  if (!payload) return [] as T;
+  try {
+    return JSON.parse(payload) as T;
+  } catch {
+    throw new IettError("İETT returned data that is not valid JSON.");
+  }
+}
+
+export async function callSoapJson<T>(
+  servicePath: string,
+  operation: string,
+  params: Record<string, string>,
+  opts: SoapOptions = {},
+): Promise<T> {
+  const doFetch = opts.fetch ?? fetch;
+  const timeoutMs = opts.timeoutMs ?? 60_000;
+  const retries = opts.retries ?? 1;
+  const url = `${IETT_BASE_URL}/${servicePath}`;
+  const body = buildEnvelope(operation, params);
+
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const res = await doFetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "text/xml; charset=utf-8",
+          SOAPAction: `"${SOAP_NAMESPACE}${operation}"`,
+        },
+        body,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      const text = await res.text();
+      // SOAP faults come back as HTTP 500 with a fault body; surface those as-is.
+      if (!res.ok && !text.includes("<faultstring>")) {
+        throw new IettError(`İETT responded with HTTP ${res.status}.`, res.status >= 500);
+      }
+      return parseSoapJson<T>(operation, text);
+    } catch (err) {
+      lastError = err;
+      const retryable =
+        err instanceof IettError ? err.retryable : true; // network errors / timeouts
+      if (!retryable || attempt === retries) break;
+      await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
+    }
+  }
+
+  if (lastError instanceof IettError) throw lastError;
+  const reason = lastError instanceof Error ? lastError.message : String(lastError);
+  throw new IettError(`Could not reach İETT (${reason}).`, true);
+}
