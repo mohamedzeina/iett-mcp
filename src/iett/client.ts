@@ -5,6 +5,9 @@ const ROUTE_SERVICE = "UlasimAnaVeri/HatDurakGuzergah.asmx";
 const STOP_DETAIL_SERVICE = "ibb/ibb.asmx";
 const FLEET_SERVICE = "FiloDurum/SeferGerceklesme.asmx";
 const TIMETABLE_SERVICE = "UlasimAnaVeri/PlanlananSeferSaati.asmx";
+const ANNOUNCEMENT_SERVICE = "UlasimDinamikVeri/Duyurular.asmx";
+/** Announcements change during the day; a few minutes old is fine. */
+const ANNOUNCEMENT_CACHE_TTL_MS = 5 * 60 * 1000;
 const LIVE_CACHE_TTL_MS = 30 * 1000;
 /** İETT documents a limit of 100 requests/hour for the fleet service; keep a margin. */
 const LIVE_REQUESTS_PER_HOUR = 90;
@@ -254,6 +257,73 @@ export function toTimetable(line: string, rows: unknown): Timetable {
   return { line, departures };
 }
 
+/** Raw announcement as returned by GetDuyurular_json. */
+export interface RawAnnouncement {
+  HATKODU: string;
+  HAT: string | null;
+  /** "Sefer" (one trip won't run) or "Günlük" (a notice for the day, e.g. a detour). */
+  TIP: string | null;
+  /** e.g. "Kayit Saati: 16:07". */
+  GUNCELLEME_SAATI: string | null;
+  MESAJ: string;
+}
+
+export type AnnouncementKind = "trip" | "notice";
+
+export interface Announcement {
+  line: string;
+  lineName: string | null;
+  /** "trip": a single scheduled departure is cancelled; "notice": a detour, closure or other notice. */
+  kind: AnnouncementKind;
+  /** Istanbul time the notice was recorded, "HH:MM", when İETT gives one. */
+  recordedAt: string | null;
+  message: string;
+  /** For trip cancellations in İETT's standard wording: where and when the cancelled trip was to leave. */
+  cancelled: { from: string; time: string } | null;
+}
+
+/** "BOSTANCI PERONLAR dan Saat 17:50 de hareket etmesi planlanan seferimiz ... yapilamayacaktir." */
+const CANCELLED_TRIP = /^(.+?)\s*'?\s*(?:dan|den|tan|ten)\s+saat\s+(\d{1,2})[:.](\d{2})\s*'?\s*(?:da|de|ta|te)\s+hareket/i;
+
+export function parseCancelledTrip(message: string): { from: string; time: string } | null {
+  const m = message.match(CANCELLED_TRIP);
+  return m ? { from: m[1]!.trim(), time: `${m[2]!.padStart(2, "0")}:${m[3]}` } : null;
+}
+
+export const isValidAnnouncement = (r: Record<string, unknown>) => text(r.HATKODU) != null && text(r.MESAJ) != null;
+
+export function toAnnouncement(raw: RawAnnouncement): Announcement {
+  const time = text(raw.GUNCELLEME_SAATI)?.match(/\b(\d{1,2}):(\d{2})\b/);
+  // İETT pads some messages with double spaces.
+  const message = (text(raw.MESAJ) ?? "").replace(/\s+/g, " ").trim();
+  const kind: AnnouncementKind = text(raw.TIP)?.toLocaleLowerCase("tr-TR") === "sefer" ? "trip" : "notice";
+  return {
+    line: text(raw.HATKODU) ?? "",
+    lineName: text(raw.HAT),
+    // Anything that isn't a trip cancellation is treated as a general notice.
+    kind,
+    recordedAt: time ? `${time[1]!.padStart(2, "0")}:${time[2]}` : null,
+    message,
+    cancelled: kind === "trip" ? parseCancelledTrip(message) : null,
+  };
+}
+
+/**
+ * İETT re-records some notices during the day, so the same line, kind and
+ * message can appear more than once. Keep one, with the latest record time.
+ * Record times have no date; a repeat straddling midnight keeps "23:59" over
+ * "00:01", which only changes the time shown.
+ */
+export function dedupeAnnouncements(list: Announcement[]): Announcement[] {
+  const byKey = new Map<string, Announcement>();
+  for (const a of list) {
+    const key = `${a.line}\u0000${a.kind}\u0000${a.message}`;
+    const seen = byKey.get(key);
+    if (!seen || (a.recordedAt ?? "") > (seen.recordedAt ?? "")) byKey.set(key, a);
+  }
+  return [...byKey.values()];
+}
+
 /** After a failed refresh, how long to serve the previous result before trying İETT again. */
 const STALE_RETRY_MS = 60_000;
 
@@ -267,6 +337,7 @@ interface CacheEntry<T> {
 export interface IettClientOptions extends SoapOptions {
   cacheTtlMs?: number;
   liveCacheTtlMs?: number;
+  announcementCacheTtlMs?: number;
   liveRequestsPerHour?: number;
   now?: () => number;
 }
@@ -281,6 +352,7 @@ export class IettClient {
   private lineStops = new Map<string, CacheEntry<LineStops>>();
   private liveBuses = new Map<string, CacheEntry<LiveBus[]>>();
   private timetables = new Map<string, CacheEntry<Timetable>>();
+  private announcements?: CacheEntry<Announcement[]>;
   private readonly ttl: number;
   private readonly now: () => number;
   private readonly liveLimiter: RateLimiter;
@@ -333,6 +405,19 @@ export class IettClient {
     });
     this.timetables.set(code, entry);
     return entry.value;
+  }
+
+  /** Every current İETT announcement (trip cancellations, detours, closures). Cached for 5 minutes. */
+  getAnnouncements(): Promise<Announcement[]> {
+    this.announcements = this.cached(
+      this.announcements,
+      async () => {
+        const raw = await callSoapJson<RawAnnouncement[]>(ANNOUNCEMENT_SERVICE, "GetDuyurular_json", {}, this.opts);
+        return dedupeAnnouncements(mapRecords(raw, isValidAnnouncement, toAnnouncement));
+      },
+      this.opts.announcementCacheTtlMs ?? ANNOUNCEMENT_CACHE_TTL_MS,
+    );
+    return this.announcements.value;
   }
 
   /**

@@ -90,6 +90,9 @@ describe("hostile and malformed arguments", () => {
     ["find_stops_near", { latitude: 41, longitude: 29, radius_m: 1e7 }],
     ["get_timetable", { line: "500T", day: "monday" }],
     ["get_timetable", { line: "500T", full: "yes" }],
+    ["get_disruptions", { kind: "everything" }],
+    ["get_disruptions", { limit: 0 }],
+    ["get_disruptions", { line: 500 }],
   ];
 
   it.each(cases)("%s rejects %j and keeps serving", async (name, args) => {

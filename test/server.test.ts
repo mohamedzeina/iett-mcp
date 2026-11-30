@@ -3,7 +3,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { IettClient } from "../src/iett/client.js";
 import { createServer } from "../src/server.js";
-import { fakeIettFetch } from "./helpers.js";
+import { fakeIettFetch, rawLines, soapResponse } from "./helpers.js";
 import { Geocoder } from "../src/geocode.js";
 
 /** Connect a real MCP client to the server over an in-memory transport. */
@@ -31,7 +31,7 @@ describe("MCP server", () => {
     const { client, close } = await connect(fakeIettFetch().fetch);
     cleanup = close;
     const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name).sort()).toEqual(["find_place", "find_stops_near", "get_line_info", "get_line_stops", "get_live_buses", "get_timetable", "search_stops"]);
+    expect(tools.map((t) => t.name).sort()).toEqual(["find_place", "find_stops_near", "get_disruptions", "get_line_info", "get_line_stops", "get_live_buses", "get_timetable", "search_stops"]);
     expect(tools.every((t) => t.annotations?.readOnlyHint === true)).toBe(true);
   });
 
@@ -342,6 +342,99 @@ describe("MCP server", () => {
       const result = await client.callTool({ name: "find_place", arguments: { query: "taksim" } });
       expect(result.isError).toBe(true);
       expect(textOf(result)).toMatch(/HTTP 503.*coordinates/);
+    });
+  });
+
+  describe("get_disruptions", () => {
+    const call = async (args: Record<string, unknown>) => {
+      const { client, close } = await connect(fakeIettFetch().fetch);
+      cleanup = close;
+      const result = await client.callTool({ name: "get_disruptions", arguments: args });
+      return { result, text: textOf(result), data: result.structuredContent as Record<string, any> };
+    };
+
+    it("summarizes everything, notices first", async () => {
+      const { text, data } = await call({});
+      expect(text).toContain("4 notice(s) and 5 cancelled trip(s) across 9 line(s)");
+      expect(data.results[0].kind).toBe("notice");
+      expect(data.results.at(-1).kind).toBe("trip");
+    });
+
+    it("filters by a known line and spells out the cancelled departure", async () => {
+      const { text, data } = await call({ line: "500t" });
+      expect(data.line).toBe("500T");
+      expect(text).toContain("Cancelled: the 21:30 departure from TUZLA SIFA MAHALLESI");
+    });
+
+    it("finds lines missing from İETT's line list through the announcements", async () => {
+      const { result, data } = await call({ line: "10b" });
+      expect(result.isError).toBeFalsy();
+      expect(data).toMatchObject({ line: "10B", total: 1 }); // the repeated notice is merged
+      expect(data.results[0].recordedAt).toBe("16:07");
+    });
+
+    it("filters by a place named in the notice, ignoring accents", async () => {
+      const { data } = await call({ query: "recep peker" });
+      expect(data.results.map((a: { line: string }) => a.line)).toEqual(["10B"]);
+    });
+
+    it("filters by kind", async () => {
+      const { data } = await call({ kind: "trip", limit: 2 });
+      expect(data.total).toBe(5);
+      expect(data.results).toHaveLength(2);
+      expect(data.results.every((a: { kind: string }) => a.kind === "trip")).toBe(true);
+    });
+
+    it("says service is normal only when no filter could have hidden anything", async () => {
+      const { data } = await call({ line: "25G" });
+      expect(data.total).toBe(0);
+      expect(data.message).toMatch(/İETT reports no current disruptions for line 25G/);
+    });
+
+    it("mentions announcements a filter left out instead of claiming service is normal", async () => {
+      const { data } = await call({ line: "10B", kind: "trip" });
+      expect(data.total).toBe(0);
+      expect(data.message).not.toMatch(/no current disruptions|as scheduled/);
+      expect(data.message).toMatch(/1 other announcement\(s\) for line 10B don't match/);
+    });
+
+    it("rejects a query with nothing to search for instead of matching everything", async () => {
+      const { data } = await call({ query: "!!" });
+      expect(data.total).toBe(0);
+      expect(data.message).toMatch(/no letters or digits/);
+    });
+
+    it("names the query and kind in the summary when a line is also given", async () => {
+      const { text } = await call({ line: "500T", query: "tuzla", kind: "trip" });
+      expect(text).toContain('Announcements for line 500T (TUZLA ŞİFA MAHALLESİ - 4. LEVENT METRO) matching "tuzla", cancelled trips only: 0 notice(s) and 1');
+    });
+
+    it("lists notices first, then by line and departure time", async () => {
+      const { data } = await call({ limit: 100 });
+      const keys = data.results.map((a: { kind: string; line: string }) => `${a.kind}:${a.line}`);
+      expect(keys).toEqual(["notice:10B", "notice:11ÜS", "notice:132", "notice:133F", "trip:10", "trip:11", "trip:11A", "trip:11Y", "trip:500T"]);
+    });
+
+    it("matches announcements whose line code is spelled without Turkish letters (92S for 92Ş)", async () => {
+      const base = fakeIettFetch().fetch;
+      const withLine = (async (url: string | URL | Request, init?: RequestInit) => {
+        const op = String((init?.headers as Record<string, string>)["SOAPAction"]).replace(/"/g, "").split("/").pop();
+        if (op === "GetHat_json") return new Response(soapResponse(op, [...rawLines, { SHATKODU: "92Ş", SHATADI: "ŞİRİNEVLER - KÜÇÜKKÖY" }]));
+        if (op === "GetDuyurular_json")
+          return new Response(soapResponse(op, [{ HATKODU: "92S", HAT: "SIRINEVLER - KÜÇÜKKÖY", TIP: "Günlük", GUNCELLEME_SAATI: "Kayit Saati: 10:00", MESAJ: "YOL KAPALIDIR." }]));
+        return base(url, init);
+      }) as typeof fetch;
+      const { client, close } = await connect(withLine);
+      cleanup = close;
+      for (const line of ["92Ş", "92S", "92s"]) {
+        const r = await client.callTool({ name: "get_disruptions", arguments: { line } });
+        expect((r.structuredContent as { line: string; total: number })).toMatchObject({ line: "92Ş", total: 1 });
+      }
+    });
+
+    it("rejects a line that exists nowhere", async () => {
+      const { text } = await call({ line: "ZZZ9" });
+      expect(text).toMatch(/no İETT line with code "ZZZ9"/);
     });
   });
 });

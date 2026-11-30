@@ -2,6 +2,7 @@ import stops from "./fixtures/stops.json" with { type: "json" };
 import lines from "./fixtures/lines.json" with { type: "json" };
 import live500T from "./fixtures/live-500T.json" with { type: "json" };
 import timetable500T from "./fixtures/timetable-500T.json" with { type: "json" };
+import announcements from "./fixtures/announcements.json" with { type: "json" };
 import { readFileSync } from "node:fs";
 import { escapeXml } from "../src/iett/soap.js";
 
@@ -14,6 +15,13 @@ export const rawLive500T = live500T;
 
 /** Real GetPlanlananSeferSaati_json rows for 500T, trimmed to a few per direction and day type. */
 export const rawTimetable500T = timetable500T;
+
+/**
+ * Real GetDuyurular_json records (captured 2026-11-30): 4 notices and 4
+ * cancelled trips, plus two made-up rows at the end: a 500T cancellation
+ * (500T is in the line fixture) and a repeat of the 10B notice recorded earlier.
+ */
+export const rawAnnouncements = announcements;
 
 /** Made-up live positions for 25G, placed at stops from the 25G stop fixture. */
 export const rawLive25G = [
@@ -65,7 +73,8 @@ export function fakeIettFetch() {
       const data = body.includes("<HatKodu>25G<") ? rawLive25G : body.includes("<HatKodu>500T<") ? rawLive500T : [];
       return new Response(soapResponse(op, data), { status: 200 });
     }
-    const data = op === "GetDurak_json" ? rawStops : op === "GetHat_json" ? rawLines : [];
+    const data =
+      op === "GetDurak_json" ? rawStops : op === "GetHat_json" ? rawLines : op === "GetDuyurular_json" ? rawAnnouncements : [];
     return new Response(soapResponse(op, data), { status: 200 });
   }) as typeof fetch;
   return { fetch: fn, calls };

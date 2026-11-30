@@ -107,6 +107,22 @@ for (const code of liveLines) {
 }
 console.log(`Checked live buses on ${liveLines.join(", ")}`);
 
+// 4. Announcements: every trip cancellation should be read, and every line filter should find its own.
+const { data: ann } = await callFull("get_disruptions", { limit: 100 });
+const announcements = await iett.getAnnouncements();
+const unread = announcements.filter((a) => a.kind === "trip" && !a.cancelled);
+if (unread.length) fail(`get_disruptions: ${unread.length} cancelled trip(s) not parsed, e.g. "${unread[0]!.message}"`);
+const annLines = [...new Set(announcements.map((a) => a.line))];
+const lineSet = new Set(lines.map((l) => normalizeLineCode(l.code)));
+const unlisted = annLines.filter((c) => !lineSet.has(normalizeLineCode(c)));
+if (unlisted.length) note("announced line missing from İETT's line list", unlisted.join(", "));
+for (const code of annLines) {
+  const { data } = await callFull("get_disruptions", { line: code });
+  if (normalizeLineCode(data.line ?? "") !== normalizeLineCode(code) || !data.total)
+    fail(`get_disruptions line=${code}: found ${data.total ?? 0} for ${data.line}`);
+}
+console.log(`Checked ${ann.total} announcements on ${annLines.length} lines`);
+
 for (const [kind, items] of notes) console.log(`note: ${kind} (${items.length}): ${items.slice(0, 10).join(", ")}`);
 await mcp.close();
 if (failures.length) {

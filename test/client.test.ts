@@ -1,5 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { IettClient, parseIstanbulTime, toLine, toLineStops, toLiveBus, toStop, toTimetable, type RawStop } from "../src/iett/client.js";
+import {
+  dedupeAnnouncements,
+  IettClient,
+  parseCancelledTrip,
+  parseIstanbulTime,
+  toAnnouncement,
+  toLine,
+  toLineStops,
+  toLiveBus,
+  toStop,
+  toTimetable,
+  type RawStop,
+} from "../src/iett/client.js";
 import { fakeIettFetch, rawLive500T, rawStops, soapResponse } from "./helpers.js";
 
 describe("toStop", () => {
@@ -280,3 +292,74 @@ describe("malformed İETT data", () => {
     ).rejects.toThrow("unexpected format");
   });
 });
+
+describe("announcements", () => {
+  it("maps a real trip cancellation, tidying spaces and reading the cancelled departure", () => {
+    const a = toAnnouncement({
+      HATKODU: "10",
+      HAT: "Ü.EGT.ARS.HASTANESI - ATASEHIR / BOSTANCI",
+      TIP: "Sefer",
+      GUNCELLEME_SAATI: "Kayit Saati: 04:02",
+      MESAJ: "BOSTANCI PERONLAR dan Saat 17:50 de hareket etmesi planlanan seferimiz  çesitli nedenlerle yapilamayacaktir.",
+    });
+    expect(a).toMatchObject({ line: "10", kind: "trip", recordedAt: "04:02", cancelled: { from: "BOSTANCI PERONLAR", time: "17:50" } });
+    expect(a.message).not.toContain("  ");
+  });
+
+  it("treats Günlük and unknown types as notices, without a cancelled departure", () => {
+    const base = { HATKODU: "10B", HAT: null, GUNCELLEME_SAATI: null, MESAJ: "RECEP PEKER CADDESI KAPALIDIR." };
+    expect(toAnnouncement({ ...base, TIP: "Günlük" })).toMatchObject({ kind: "notice", recordedAt: null, cancelled: null });
+    expect(toAnnouncement({ ...base, TIP: null }).kind).toBe("notice");
+  });
+
+  it("reads cancellations with other Turkish suffixes and time separators", () => {
+    expect(parseCancelledTrip("KADIKÖY'den Saat 7.05'te hareket etmesi planlanan seferimiz yapilamayacaktir.")).toEqual({ from: "KADIKÖY", time: "07:05" });
+    expect(parseCancelledTrip("Seferimiz iptal edilmistir.")).toBeNull();
+  });
+
+  it("keeps one copy of a repeated notice, the latest recorded", () => {
+    const a = { line: "10B", lineName: null, kind: "notice" as const, message: "X", cancelled: null };
+    const out = dedupeAnnouncements([{ ...a, recordedAt: "09:12" }, { ...a, recordedAt: "16:07" }, { ...a, line: "16", recordedAt: "01:00" }]);
+    expect(out).toHaveLength(2);
+    expect(out.find((x) => x.line === "10B")!.recordedAt).toBe("16:07");
+  });
+
+  it("fetches announcements once per 5 minutes", async () => {
+    let now = 0;
+    const fake = fakeIettFetch();
+    const client = new IettClient({ fetch: fake.fetch, now: () => now });
+    expect(await client.getAnnouncements()).toHaveLength(9); // 10 rows, one repeat merged
+    now = 4 * 60_000;
+    await client.getAnnouncements();
+    now = 6 * 60_000;
+    await client.getAnnouncements();
+    expect(fake.calls).toEqual(["GetDuyurular_json", "GetDuyurular_json"]);
+  });
+
+  it("skips malformed announcements and rejects a non-list response", async () => {
+    const respond = (data: unknown) =>
+      new IettClient({ fetch: (async () => new Response(soapResponse("GetDuyurular_json", data))) as typeof fetch, retries: 0 });
+    const rows = [
+      { HATKODU: "10", TIP: "Sefer", MESAJ: "A dan Saat 10:00 de hareket etmesi planlanan seferimiz yapilamayacaktir." },
+      { HATKODU: null, MESAJ: "no line" },
+      { HATKODU: "11", MESAJ: "   " },
+      "not a record",
+      { HATKODU: 12, MESAJ: 34 },
+    ];
+    const list = await respond(rows).getAnnouncements();
+    expect(list.map((a) => a.line)).toEqual(["10"]);
+    await expect(respond({ error: true }).getAnnouncements()).rejects.toThrow(/unexpected format/);
+  });
+
+  it("retries announcements after a failed download instead of caching the failure", async () => {
+    let fail = true;
+    const fake = fakeIettFetch();
+    const flaky = (async (url: string | URL | Request, init?: RequestInit) =>
+      fail ? new Response("down", { status: 503 }) : fake.fetch(url, init)) as typeof fetch;
+    const client = new IettClient({ fetch: flaky, retries: 0 });
+    await expect(client.getAnnouncements()).rejects.toThrow(/HTTP 503/);
+    fail = false;
+    await expect(client.getAnnouncements()).resolves.toHaveLength(9);
+  });
+});
+

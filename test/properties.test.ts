@@ -2,7 +2,7 @@
 // thousands of generated cases (fast-check shrinks failures to a minimal example).
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import type { Departure, Stop } from "../src/iett/client.js";
+import { dedupeAnnouncements, parseCancelledTrip, toAnnouncement, type Announcement, type Departure, type Stop } from "../src/iett/client.js";
 import { buildEnvelope, decodeXml, parseDataSetRows, parseSoapJson } from "../src/iett/soap.js";
 import { distanceMeters } from "../src/geo.js";
 import { RateLimiter } from "../src/rateLimit.js";
@@ -209,3 +209,77 @@ describe("geo", () => {
     );
   });
 });
+
+describe("announcements", () => {
+  const stopName = fc
+    .string({ unit: fc.constantFrom(..."ABCÇDEFGĞHIİJKLMNOÖPRSŞTUÜVYZ0123456789 ./-"), minLength: 1, maxLength: 40 })
+    .filter((s) => /[A-ZÇĞİÖŞÜ0-9]/.test(s.trim()));
+  const suffixes = fc.tuple(fc.constantFrom("dan", "den", "tan", "ten"), fc.constantFrom("da", "de", "ta", "te"));
+  const time = fc.tuple(fc.integer({ min: 0, max: 23 }), fc.integer({ min: 0, max: 59 }), fc.constantFrom(":", "."));
+
+  it("reads the stop and time back from any cancellation in İETT's wording", () => {
+    fc.assert(
+      fc.property(stopName, suffixes, time, fc.boolean(), (name, [from, at], [h, m, sep], apostrophe) => {
+        const q = apostrophe ? "'" : " ";
+        const msg = `${name}${q}${from} Saat ${h}${sep}${String(m).padStart(2, "0")}${q}${at} hareket etmesi planlanan seferimiz yapilamayacaktir.`;
+        const parsed = parseCancelledTrip(msg);
+        expect(parsed).not.toBeNull();
+        expect(parsed!.time).toBe(`${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`);
+        expect(parsed!.from).toBe(name.trim());
+      }),
+    );
+  });
+
+  it("never throws, and stays fast, on arbitrary or adversarial messages", () => {
+    const adversarial = fc.oneof(
+      anyText,
+      fc.integer({ min: 1, max: 5000 }).map((n) => "A ".repeat(n) + "dan Saat"),
+      fc.integer({ min: 1, max: 5000 }).map((n) => "dan Saat 1".repeat(n)),
+    );
+    fc.assert(
+      fc.property(adversarial, (msg) => {
+        const start = performance.now();
+        const parsed = parseCancelledTrip(msg);
+        expect(performance.now() - start).toBeLessThan(50);
+        if (parsed) expect(parsed.time).toMatch(/^\d\d:\d\d$/);
+      }),
+    );
+  });
+
+  it("maps any record with a line and message, without throwing", () => {
+    const field = fc.oneof(fc.constant(null), fc.constant(undefined), fc.integer(), anyText);
+    fc.assert(
+      fc.property(turkishish.filter((s) => s.trim() !== ""), anyText.filter((s) => s.trim() !== ""), field, field, field, (code, msg, hat, tip, saat) => {
+        const a = toAnnouncement({ HATKODU: code, MESAJ: msg, HAT: hat, TIP: tip, GUNCELLEME_SAATI: saat } as never);
+        expect(["trip", "notice"]).toContain(a.kind);
+        expect(a.message).not.toMatch(/\s{2}/);
+        if (a.recordedAt) expect(a.recordedAt).toMatch(/^\d\d:\d\d$/);
+        if (a.kind === "notice") expect(a.cancelled).toBeNull();
+      }),
+    );
+  });
+
+  it("dedupe keeps exactly one record per line, kind and message, the latest recorded", () => {
+    const ann = fc.record({
+      line: fc.constantFrom("10", "10B", "500T"),
+      lineName: fc.constant(null),
+      kind: fc.constantFrom("trip" as const, "notice" as const),
+      recordedAt: fc.option(hhmm, { nil: null }),
+      message: fc.constantFrom("A", "B", "C"),
+      cancelled: fc.constant(null),
+    });
+    fc.assert(
+      fc.property(fc.array(ann, { maxLength: 40 }), (list: Announcement[]) => {
+        const out = dedupeAnnouncements(list);
+        const key = (a: Announcement) => `${a.line}|${a.kind}|${a.message}`;
+        expect(new Set(out.map(key)).size).toBe(out.length);
+        expect(new Set(out.map(key))).toEqual(new Set(list.map(key)));
+        for (const kept of out) {
+          const latest = list.filter((a) => key(a) === key(kept)).map((a) => a.recordedAt ?? "").sort().at(-1);
+          expect(kept.recordedAt ?? "").toBe(latest);
+        }
+      }),
+    );
+  });
+});
+
