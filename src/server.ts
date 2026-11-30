@@ -1,8 +1,8 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { IettClient, type Stop } from "./iett/client.js";
+import { IettClient, type Line, type Stop } from "./iett/client.js";
 import { IettError } from "./iett/soap.js";
-import { searchStops } from "./search.js";
+import { findLines, searchStops } from "./search.js";
 
 export const SERVER_NAME = "iett";
 export const SERVER_VERSION = "0.1.0";
@@ -36,6 +36,14 @@ function formatStop(s: Stop): string {
   if (s.direction) parts.push(`buses toward: ${s.direction}`);
   if (s.lat != null && s.lon != null) parts.push(`location: ${s.lat.toFixed(5)}, ${s.lon.toFixed(5)}`);
   if (s.wheelchairAccessible != null) parts.push(`wheelchair accessible: ${s.wheelchairAccessible ? "yes" : "no"}`);
+  return `- ${parts.join(" | ")}`;
+}
+
+function formatLine(l: Line): string {
+  const parts = [`${l.code}: ${l.name}`];
+  if (l.lengthKm != null) parts.push(`${l.lengthKm} km`);
+  if (l.tripMinutes != null) parts.push(`~${l.tripMinutes} min per trip`);
+  if (l.fare) parts.push(`fare: ${l.fare}`);
   return `- ${parts.join(" | ")}`;
 }
 
@@ -73,6 +81,35 @@ export function createServer(client: IettClient = new IettClient()): McpServer {
           total,
           results,
         });
+      }),
+  );
+
+  server.registerTool(
+    "get_line_info",
+    {
+      title: "Get İETT bus line info",
+      description:
+        "Look up an Istanbul İETT bus line by its code (e.g. '500T', '25G') or find lines by places in their route name " +
+        "(e.g. 'Sarıyer Taksim'). Returns the route endpoints, length, typical trip time and fare type. " +
+        "Note: route names only list a line's two ends, not every stop along the way.",
+      inputSchema: {
+        line: z.string().trim().min(1).describe("Line code like '500T', or place names from the route"),
+        limit: z.number().int().min(1).max(30).default(10).describe("Maximum lines when searching by name"),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    ({ line, limit }) =>
+      safely(async () => {
+        const { exact, total, results } = findLines(await client.getAllLines(), line, limit);
+        if (total === 0) {
+          return ok(`No İETT line matches "${line}". Check the code (e.g. '500T') or try a place name from the route.`, {
+            total,
+            results,
+          });
+        }
+        const header = exact ? `Line ${results[0]!.code}:` : `Found ${total} line(s) matching "${line}":`;
+        const more = total > results.length ? `\n(${total - results.length} more; narrow the query.)` : "";
+        return ok(`${header}\n${results.map(formatLine).join("\n")}${more}`, { exact, total, results });
       }),
   );
 

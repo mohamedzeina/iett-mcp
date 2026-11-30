@@ -28,7 +28,7 @@ describe("MCP server", () => {
     const { client, close } = await connect(fakeIettFetch().fetch);
     cleanup = close;
     const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name)).toEqual(["search_stops"]);
+    expect(tools.map((t) => t.name).sort()).toEqual(["get_line_info", "search_stops"]);
     expect(tools.every((t) => t.annotations?.readOnlyHint === true)).toBe(true);
   });
 
@@ -64,4 +64,18 @@ describe("MCP server", () => {
     expect(result.isError).toBe(true);
   });
 
+  it("get_line_info looks up a line by code", async () => {
+    const { client, close } = await connect(fakeIettFetch().fetch);
+    cleanup = close;
+    const result = await client.callTool({ name: "get_line_info", arguments: { line: "25G" } });
+    expect(textOf(result)).toContain("25G: SARIYER - TAKSİM | 22.8 km | ~108 min per trip");
+  });
+
+  it("get_line_info searches route names", async () => {
+    const { client, close } = await connect(fakeIettFetch().fetch);
+    cleanup = close;
+    const result = await client.callTool({ name: "get_line_info", arguments: { line: "tuzla levent" } });
+    expect(textOf(result)).toContain("500T: TUZLA ŞİFA MAHALLESİ - 4. LEVENT METRO");
+    expect((result.structuredContent as { exact: boolean }).exact).toBe(false);
+  });
 });
