@@ -1,6 +1,6 @@
 {
   "name": "iett-mcp",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "MCP server for Istanbul public transport (İETT): bus stops, lines, timetables and live bus positions for Claude, Cursor, or any MCP client.",
   "author": "Mohamed Zeina",
   "homepage": "https://github.com/mohamedzeina/iett-mcp#readme",
