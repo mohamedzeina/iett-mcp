@@ -4,8 +4,8 @@
 
 An [MCP](https://modelcontextprotocol.io) server for **Istanbul public transport**. It lets AI assistants like Claude Code, Claude Desktop or Cursor answer questions about İETT bus stops and lines using live data from İETT's official web services.
 
-> **You:** I'm at Tersane Köprüsü in Pendik. How far is the next 500T to 4. Levent?
-> **Claude:** *(calls `search_stops`, then `get_live_buses`)* The nearest one, C-397, is 5 stops away near Aydıntepe İstasyon. Its position was updated 33 seconds ago. The next one is 11 stops behind it.
+> **You:** I'm at İstanbul Lounge 2 Sitesi. When is the next bus to Halkalı Marmaray?
+> **Claude:** *(calls `find_place`, `find_stops_near`, then `get_live_buses`)* Take the MR40 from Lale Şehir, about 300 m away, on the side marked "Bakırköy". The nearest bus is 3 stops away near Olympiakent, and its position was updated 15 seconds ago. The next one is 8 stops away.
 
 No API key needed. İETT's data is public.
 
