@@ -1,6 +1,7 @@
-import { callSoapJson, type SoapOptions } from "./soap.js";
+import { callSoapDataSet, callSoapJson, type DataSetRow, type SoapOptions } from "./soap.js";
 
 const ROUTE_SERVICE = "UlasimAnaVeri/HatDurakGuzergah.asmx";
+const STOP_DETAIL_SERVICE = "ibb/ibb.asmx";
 const DEFAULT_CACHE_TTL_MS = 12 * 60 * 60 * 1000; // stops and lines change rarely
 
 /** Raw stop record as returned by İETT's GetDurak_json. */
@@ -81,6 +82,57 @@ export function toLine(raw: RawLine): Line {
   };
 }
 
+/** One stop on a line's route, in travel order. */
+export interface LineStop {
+  sequence: number;
+  code: number;
+  name: string;
+  district: string | null;
+  lat: number | null;
+  lon: number | null;
+}
+
+export interface LineDirection {
+  /** İETT's direction code: "G" (gidiş, outbound) or "D" (dönüş, return). */
+  direction: string;
+  from: string;
+  to: string;
+  stops: LineStop[];
+}
+
+export interface LineStops {
+  line: string;
+  directions: LineDirection[];
+}
+
+const toNumber = (v: string | undefined) => (v && Number.isFinite(Number(v)) ? Number(v) : null);
+
+/** Group DurakDetay_GYY rows by direction (outbound first) and sort by sequence. */
+export function toLineStops(line: string, rows: DataSetRow[]): LineStops {
+  const byDirection = new Map<string, LineStop[]>();
+  for (const r of rows) {
+    const dir = r.YON?.trim() || "?";
+    const stop: LineStop = {
+      sequence: toNumber(r.SIRANO) ?? 0,
+      code: toNumber(r.DURAKKODU) ?? 0,
+      name: (r.DURAKADI ?? "").replace(/\s+/g, " ").trim(),
+      district: r.ILCEADI?.trim() || null,
+      lon: toNumber(r.XKOORDINATI),
+      lat: toNumber(r.YKOORDINATI),
+    };
+    byDirection.set(dir, [...(byDirection.get(dir) ?? []), stop]);
+  }
+
+  const order = (d: string) => (d === "G" ? 0 : d === "D" ? 1 : 2);
+  const directions = [...byDirection.entries()]
+    .sort(([a], [b]) => order(a) - order(b))
+    .map(([direction, stops]) => {
+      stops.sort((a, b) => a.sequence - b.sequence);
+      return { direction, from: stops[0]!.name, to: stops[stops.length - 1]!.name, stops };
+    });
+  return { line, directions };
+}
+
 interface CacheEntry<T> {
   expiresAt: number;
   value: Promise<T>;
@@ -98,6 +150,7 @@ export interface IettClientOptions extends SoapOptions {
 export class IettClient {
   private stops?: CacheEntry<Stop[]>;
   private lines?: CacheEntry<Line[]>;
+  private lineStops = new Map<string, CacheEntry<LineStops>>();
   private readonly ttl: number;
   private readonly now: () => number;
 
@@ -120,6 +173,19 @@ export class IettClient {
       return raw.map(toLine);
     });
     return this.lines.value;
+  }
+
+  /**
+   * Ordered stops for a line, per direction. `code` must be İETT's exact line
+   * code (e.g. "25G", "78Ş"); unknown codes return no directions.
+   */
+  getLineStops(code: string): Promise<LineStops> {
+    const entry = this.cached(this.lineStops.get(code), async () => {
+      const rows = await callSoapDataSet(STOP_DETAIL_SERVICE, "DurakDetay_GYY", { hat_kodu: code }, this.opts);
+      return toLineStops(code, rows);
+    });
+    this.lineStops.set(code, entry);
+    return entry.value;
   }
 
   private cached<T>(entry: CacheEntry<T> | undefined, load: () => Promise<T>): CacheEntry<T> {
