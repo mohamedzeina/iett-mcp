@@ -14,7 +14,10 @@ console.log(`"kadikoy" -> ${kadikoy.total} stops, top: ${kadikoy.results.map((s)
 const line = findLines(lines, "500T", 1).results[0];
 console.log(`500T -> ${line ? `${line.name} (${line.lengthKm} km)` : "NOT FOUND"}`);
 
-if (stops.length < 1000 || lines.length < 100 || !line) {
+const route = await client.getLineStops("25G");
+console.log(`25G stops -> ${route.directions.map((d) => `${d.from} → ${d.to} (${d.stops.length})`).join(", ")}`);
+
+if (stops.length < 1000 || lines.length < 100 || !line || route.directions.length === 0) {
   console.error("Smoke test failed: data looks incomplete.");
   process.exit(1);
 }
