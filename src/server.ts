@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { IettClient, type Line, type LineDirection, type Stop } from "./iett/client.js";
 import { IettError } from "./iett/soap.js";
+import { arrivalsAtStop, placeBuses, STALE_AFTER_SECONDS, type PlacedBus } from "./live.js";
 import { findLines, resolveLine, searchStops } from "./search.js";
 import { normalize } from "./text.js";
 
@@ -48,6 +49,21 @@ function formatLine(l: Line): string {
   return `- ${parts.join(" | ")}`;
 }
 
+function formatAge(seconds: number | null): string {
+  if (seconds == null) return "update time unknown";
+  const age = seconds < 60 ? `${seconds}s ago` : `${Math.round(seconds / 60)} min ago`;
+  return seconds > STALE_AFTER_SECONDS ? `last seen ${age}, may be outdated` : `updated ${age}`;
+}
+
+function formatBus(b: PlacedBus, totalStops: number): string {
+  const where = b.nearestStopName
+    ? `near ${b.nearestStopName} (stop ${b.stopNumber} of ${totalStops})`
+    : "position not matched to a stop on this route";
+  return `  - ${b.vehicle}: ${where}, ${formatAge(b.ageSeconds)}`;
+}
+
+const stopsAwayText = (n: number) => (n === 0 ? "at the stop now" : n === 1 ? "1 stop away" : `${n} stops away`);
+
 /** Response for a line code that doesn't exist, with close matches as hints. */
 function unknownLine(lines: Line[], input: string): ToolResult {
   const similar = findLines(lines, input, 5).results;
@@ -65,7 +81,13 @@ function formatDirection(d: LineDirection): string {
   return `${d.from} → ${d.to} (${d.stops.length} stops):\n${stops.join("\n")}`;
 }
 
-export function createServer(client: IettClient = new IettClient()): McpServer {
+export interface ServerOptions {
+  /** Clock used for position ages; injectable for tests. */
+  now?: () => number;
+}
+
+export function createServer(client: IettClient = new IettClient(), options: ServerOptions = {}): McpServer {
+  const now = options.now ?? Date.now;
   const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION });
 
   server.registerTool(
@@ -175,6 +197,72 @@ export function createServer(client: IettClient = new IettClient()): McpServer {
 
         const text = `Line ${match.code} (${match.name})${note}\n\n${shown.map(formatDirection).join("\n\n")}`;
         return ok(text, { line: match.code, name: match.name, directions: shown });
+      }),
+  );
+
+  server.registerTool(
+    "get_live_buses",
+    {
+      title: "Get live İETT bus positions",
+      description:
+        "Show where an Istanbul İETT line's buses are right now, placed on the route by their nearest stop. " +
+        "Pass 'stop_code' (from search_stops) to get only the buses still heading to that stop and how many stops away " +
+        "each one is, which answers 'is my bus close?'. Positions come from İETT's fleet tracking and can lag; " +
+        "some lines have no tracked buses. İETT limits this data to about 100 requests per hour, so avoid polling.",
+      inputSchema: {
+        line: z.string().trim().min(1).describe("Line code, e.g. '500T' or '15F'"),
+        stop_code: z.number().int().positive().optional().describe("Stop code from search_stops, e.g. 113352"),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    ({ line, stop_code }) =>
+      safely(async () => {
+        const lines = await client.getAllLines();
+        const match = resolveLine(lines, line);
+        if (!match) return unknownLine(lines, line);
+
+        const [buses, route] = await Promise.all([client.getLiveBuses(match.code), client.getLineStops(match.code)]);
+        const title = `Line ${match.code} (${match.name})`;
+        if (buses.length === 0) {
+          return ok(
+            `${title}: no buses are reporting their position right now. The line may not be running at this hour, ` +
+              "or its buses may not be tracked.",
+            { line: match.code, buses: [] },
+          );
+        }
+
+        const t = now();
+        if (stop_code == null) {
+          const groups = placeBuses(buses, route, t).filter((g) => g.buses.length);
+          const text = groups
+            .map((g) => `${g.from} → ${g.to} (${g.buses.length} bus${g.buses.length === 1 ? "" : "es"}):\n` +
+              g.buses.map((b) => formatBus(b, g.totalStops)).join("\n"))
+            .join("\n\n");
+          const unplaced = buses.length - groups.reduce((n, g) => n + g.buses.length, 0);
+          const extra = unplaced ? `\n\n(${unplaced} more bus(es) reported without a direction.)` : "";
+          return ok(`${title}: ${buses.length} bus(es) on the road.\n\n${text}${extra}`, { line: match.code, directions: groups });
+        }
+
+        const arrivals = arrivalsAtStop(buses, route, stop_code, t);
+        if (arrivals.length === 0) {
+          return ok(
+            `Line ${match.code} doesn't stop at stop ${stop_code}. Use get_line_stops to see its route, ` +
+              "or search_stops to find the right stop code for this line.",
+            { line: match.code, stop: stop_code, arrivals: [] },
+          );
+        }
+
+        const text = arrivals
+          .map((a) => {
+            const header = `Toward ${a.to}, at ${a.stopName} (stop ${a.stopNumber} on the route):`;
+            if (a.approaching.length === 0) return `${header}\n  - No tracked bus is on its way yet; the last ones have already passed.`;
+            return `${header}\n` +
+              a.approaching
+                .map((b) => `  - ${b.vehicle}: ${stopsAwayText(b.stopsAway)}${b.nearestStopName && b.stopsAway > 0 ? `, near ${b.nearestStopName}` : ""} (${formatAge(b.ageSeconds)})`)
+                .join("\n");
+          })
+          .join("\n\n");
+        return ok(`${title}\n\n${text}`, { line: match.code, stop: stop_code, arrivals });
       }),
   );
 

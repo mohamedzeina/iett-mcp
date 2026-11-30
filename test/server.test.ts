@@ -6,8 +6,10 @@ import { createServer } from "../src/server.js";
 import { fakeIettFetch } from "./helpers.js";
 
 /** Connect a real MCP client to the server over an in-memory transport. */
+const NOW = Date.parse("2026-11-30T15:55:00+03:00");
+
 async function connect(fetchImpl: typeof fetch) {
-  const server = createServer(new IettClient({ fetch: fetchImpl, retries: 0 }));
+  const server = createServer(new IettClient({ fetch: fetchImpl, retries: 0 }), { now: () => NOW });
   const client = new Client({ name: "test-client", version: "1.0.0" });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
@@ -28,7 +30,7 @@ describe("MCP server", () => {
     const { client, close } = await connect(fakeIettFetch().fetch);
     cleanup = close;
     const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name).sort()).toEqual(["get_line_info", "get_line_stops", "search_stops"]);
+    expect(tools.map((t) => t.name).sort()).toEqual(["get_line_info", "get_line_stops", "get_live_buses", "search_stops"]);
     expect(tools.every((t) => t.annotations?.readOnlyHint === true)).toBe(true);
   });
 
@@ -118,5 +120,38 @@ describe("MCP server", () => {
     cleanup = close;
     const result = await client.callTool({ name: "get_line_stops", arguments: { line: "500T" } });
     expect(textOf(result)).toContain("İETT has no stop data for line 500T");
+  });
+
+  it("get_live_buses shows buses on the route per direction", async () => {
+    const { client, close } = await connect(fakeIettFetch().fetch);
+    cleanup = close;
+    const text = textOf(await client.callTool({ name: "get_live_buses", arguments: { line: "25g" } }));
+    expect(text).toContain("Line 25G (SARIYER - TAKSİM): 3 bus(es) on the road.");
+    expect(text).toContain("SARIYER → TAKSİM (1 bus):\n  - A-103: near YUSUF ZİYA STADI (stop 2 of 6), updated 20s ago");
+    expect(text).toContain("TAKSİM → SARIYER (2 buses):\n  - A-102: near ZİNCİRLİKUYU (stop 5 of 6), updated 10s ago");
+  });
+
+  it("get_live_buses counts stops to a given stop", async () => {
+    const { client, close } = await connect(fakeIettFetch().fetch);
+    cleanup = close;
+    const result = await client.callTool({ name: "get_live_buses", arguments: { line: "25G", stop_code: 113352 } });
+    const text = textOf(result);
+    expect(text).toContain("Toward SARIYER, at ZİNCİRLİKUYU (stop 5 on the route):");
+    expect(text).toContain("  - A-102: at the stop now (updated 10s ago)");
+    expect(text).toContain("  - A-101: 2 stops away, near TRT İSTANBUL RADYOSU (updated 30s ago)");
+  });
+
+  it("get_live_buses says so when the line doesn't serve the stop", async () => {
+    const { client, close } = await connect(fakeIettFetch().fetch);
+    cleanup = close;
+    const result = await client.callTool({ name: "get_live_buses", arguments: { line: "25G", stop_code: 403031 } });
+    expect(textOf(result)).toContain("Line 25G doesn't stop at stop 403031");
+  });
+
+  it("get_live_buses explains when no buses are tracked", async () => {
+    const { client, close } = await connect(fakeIettFetch().fetch);
+    cleanup = close;
+    const result = await client.callTool({ name: "get_live_buses", arguments: { line: "11C" } });
+    expect(textOf(result)).toMatch(/no buses are reporting their position right now/);
   });
 });
