@@ -5,7 +5,7 @@ import { IettError } from "./iett/soap.js";
 import { arrivalsAtStop, placeBuses, STALE_AFTER_SECONDS, type PlacedBus } from "./live.js";
 import { istanbulClock, nextDepartures, summarizeDay } from "./schedule.js";
 import type { DayType } from "./iett/client.js";
-import { findLines, nearbyStops, resolveLine, routeEnds, searchStops } from "./search.js";
+import { directionsToward, findLines, nearbyStops, resolveLine, routeEnds, searchStops, type TowardMatch } from "./search.js";
 import { isInIstanbul } from "./geo.js";
 import { normalize } from "./text.js";
 
@@ -100,6 +100,13 @@ function unknownLine(lines: Line[], input: string): ToolResult {
 }
 
 /** "A → B", or "Loop from A" for loop lines that start and end at the same stop. */
+function towardNote(toward: string, match: TowardMatch): string {
+  if (match.via) {
+    return `Toward "${toward}": the direction that reaches ${match.via.stopName} at stop ${match.via.stopNumber} of ${match.via.totalStops}.`;
+  }
+  return match.matches.length ? "" : `No stop on this line matches "${toward}", so both directions are shown.`;
+}
+
 function describeRoute(from: string, to: string): string {
   return from === to ? `Loop from ${from}` : `${from} → ${to}`;
 }
@@ -267,14 +274,13 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
         let shown = directions;
         let note = "";
         if (toward) {
-          const target = normalize(toward);
-          const filtered = directions.filter((d) => normalize(d.to).includes(target));
-          if (filtered.length) shown = filtered;
-          else note = `\n(No direction ends at "${toward}", so both are shown.)`;
+          const found = directionsToward(directions, toward);
+          if (found.matches.length) shown = found.matches;
+          note = towardNote(toward, found);
         }
 
-        const text = `Line ${match.code} (${match.name})${note}\n\n${shown.map(formatDirection).join("\n\n")}`;
-        return ok(text, { line: match.code, name: match.name, directions: shown, ...(note && { note: note.trim().slice(1, -1) }) });
+        const text = `Line ${match.code} (${match.name})${note ? `\n(${note})` : ""}\n\n${shown.map(formatDirection).join("\n\n")}`;
+        return ok(text, { line: match.code, name: match.name, directions: shown, ...(note && { note }) });
       }),
   );
 
@@ -397,10 +403,12 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
         let dirs = [...new Set(departures.map((d) => d.direction))].sort((a, b) => (a === "G" ? -1 : b === "G" ? 1 : a.localeCompare(b)));
         let note = "";
         if (toward) {
-          const target = normalize(toward);
-          const filtered = dirs.filter((d) => normalize(label(d).to).includes(target));
+          const found = directionsToward(route.directions, toward);
+          let filtered = dirs.filter((d) => found.matches.some((m) => m.direction === d));
+          // Directions without a stop list can still match by the line name.
+          if (!filtered.length) filtered = dirs.filter((d) => normalize(label(d).to).includes(normalize(toward)));
           if (filtered.length) dirs = filtered;
-          else note = `\n(No direction ends at "${toward}", so both are shown.)`;
+          note = filtered.length ? towardNote(toward, found) : towardNote(toward, { matches: [], via: null });
         }
 
         const clock = istanbulClock(now());
@@ -424,8 +432,8 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
         });
 
         const caveat = "Times are departures from the first stop.";
-        const text = `${title}${note}\n\n${sections.map((x) => x.text).join("\n\n")}\n\n(${caveat})`;
-        const notes = [...(note ? [note.trim().slice(1, -1)] : []), caveat];
+        const text = `${title}${note ? `\n(${note})` : ""}\n\n${sections.map((x) => x.text).join("\n\n")}\n\n(${caveat})`;
+        const notes = [...(note ? [note] : []), caveat];
         return ok(text, { line: match.code, directions: sections.map((x) => x.data), note: notes.join(" ") });
       }),
   );

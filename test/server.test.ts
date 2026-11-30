@@ -123,7 +123,7 @@ describe("MCP server", () => {
     const { client, close } = await connect(fakeIettFetch().fetch);
     cleanup = close;
     const result = await client.callTool({ name: "get_line_stops", arguments: { line: "25G", toward: "Kadıköy" } });
-    expect(textOf(result)).toContain('No direction ends at "Kadıköy"');
+    expect(textOf(result)).toContain('No stop on this line matches "Kadıköy", so both directions are shown.');
     expect((result.structuredContent as { directions: unknown[] }).directions).toHaveLength(2);
   });
 
@@ -264,7 +264,7 @@ describe("MCP server", () => {
     const { client, close } = await connect(fakeIettFetch().fetch);
     cleanup = close;
     const stops = await client.callTool({ name: "get_line_stops", arguments: { line: "25G", toward: "Kadıköy" } });
-    expect((stops.structuredContent as { note: string }).note).toBe('No direction ends at "Kadıköy", so both are shown.');
+    expect((stops.structuredContent as { note: string }).note).toBe('No stop on this line matches "Kadıköy", so both directions are shown.');
     const tt = await client.callTool({ name: "get_timetable", arguments: { line: "500T" } });
     expect((tt.structuredContent as { note: string }).note).toBe("Times are departures from the first stop.");
   });
@@ -280,5 +280,15 @@ describe("MCP server", () => {
     expect(buses.length).toBeGreaterThan(0);
     expect(buses.every((b) => b.stale)).toBe(true);
     expect(textOf(result)).toContain("may be outdated");
+  });
+
+  it("toward matches a place along the route when no direction ends there", async () => {
+    const { client, close } = await connect(fakeIettFetch().fetch);
+    cleanup = close;
+    // Elmadağ is only on the Taksim → Sarıyer direction in the fixture.
+    const result = await client.callTool({ name: "get_line_stops", arguments: { line: "25G", toward: "elmadag" } });
+    const data = result.structuredContent as { directions: { to: string }[]; note: string };
+    expect(data.directions.map((d) => d.to)).toEqual(["SARIYER"]);
+    expect(data.note).toBe('Toward "elmadag": the direction that reaches ELMADAĞ at stop 2 of 6.');
   });
 });

@@ -1,4 +1,4 @@
-import type { Line, Stop } from "./iett/client.js";
+import type { Line, LineDirection, Stop } from "./iett/client.js";
 import { distanceMeters } from "./geo.js";
 import { normalize, tokens } from "./text.js";
 
@@ -119,4 +119,40 @@ export function routeEnds(name: string): { from: string; to: string } | null {
   const spaced = name.split(/\s+-\s+/);
   const parts = (spaced.length > 1 ? spaced : name.split("-")).map((p) => p.trim()).filter(Boolean);
   return parts.length >= 2 ? { from: parts[0]!, to: parts[parts.length - 1]! } : null;
+}
+
+export interface TowardMatch {
+  matches: LineDirection[];
+  /** Set when the match came from a stop along the route rather than the final stop. */
+  via: { stopName: string; stopNumber: number; totalStops: number } | null;
+}
+
+/**
+ * The direction(s) heading toward a place. First by final stop. Otherwise by
+ * stops along the way: a line often ends at a garage or terminal named
+ * differently from the area (15F toward "Beykoz" ends at "ŞAHİNKAYA GARAJI"),
+ * and both directions pass through the area, so pick the direction where it
+ * comes latest along the route.
+ */
+export function directionsToward(directions: LineDirection[], toward: string): TowardMatch {
+  const target = normalize(toward);
+  if (!target) return { matches: [], via: null };
+  const byEnd = directions.filter((d) => normalize(d.to).includes(target));
+  if (byEnd.length) return { matches: byEnd, via: null };
+
+  let best: { dir: LineDirection; index: number; position: number } | null = null;
+  for (const dir of directions) {
+    let index = -1;
+    dir.stops.forEach((s, i) => {
+      if (normalize(s.name).includes(target)) index = i;
+    });
+    if (index === -1) continue;
+    const position = (index + 1) / dir.stops.length;
+    if (!best || position > best.position) best = { dir, index, position };
+  }
+  if (!best) return { matches: [], via: null };
+  return {
+    matches: [best.dir],
+    via: { stopName: best.dir.stops[best.index]!.name, stopNumber: best.index + 1, totalStops: best.dir.stops.length },
+  };
 }

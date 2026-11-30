@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { toLine, toStop, type RawLine, type RawStop } from "../src/iett/client.js";
-import { findLines, nearbyStops, resolveLine, routeEnds, searchStops } from "../src/search.js";
+import { directionsToward, findLines, nearbyStops, resolveLine, routeEnds, searchStops } from "../src/search.js";
+import type { LineDirection } from "../src/iett/client.js";
 import { rawLines, rawStops } from "./helpers.js";
 
 const stops = (rawStops as RawStop[]).map(toStop);
@@ -126,5 +127,33 @@ describe("routeEnds", () => {
   it("returns null when there's only one place", () => {
     expect(routeEnds("KADIKÖY")).toBeNull();
     expect(routeEnds(" - ")).toBeNull();
+  });
+});
+
+describe("directionsToward", () => {
+  const dir = (direction: string, names: string[]): LineDirection => ({
+    direction,
+    from: names[0]!,
+    to: names[names.length - 1]!,
+    stops: names.map((name, i) => ({ sequence: i + 1, code: i + 1, name, district: null, lat: null, lon: null })),
+  });
+  // Shaped like 15F: the Beykoz end is a garage, and both directions pass Beykoz.
+  const outbound = dir("G", ["ŞAHİNKAYA GARAJI", "BEYKOZ KORUSU", "BEYKOZ BELEDİYESİ", "ÜSKÜDAR", "ALTUNİZADE", "KADIKÖY"]);
+  const inbound = dir("D", ["KADIKÖY", "ALTUNİZADE", "ÜSKÜDAR", "BEYKOZ BELEDİYESİ", "BEYKOZ KORUSU", "ŞAHİNKAYA GARAJI"]);
+
+  it("prefers a direction whose final stop matches", () => {
+    expect(directionsToward([outbound, inbound], "Kadıköy")).toEqual({ matches: [outbound], via: null });
+  });
+
+  it("otherwise picks the direction where the place comes latest", () => {
+    expect(directionsToward([outbound, inbound], "Beykoz")).toEqual({
+      matches: [inbound],
+      via: { stopName: "BEYKOZ KORUSU", stopNumber: 5, totalStops: 6 },
+    });
+  });
+
+  it("matches nothing for places not on the line", () => {
+    expect(directionsToward([outbound, inbound], "Taksim")).toEqual({ matches: [], via: null });
+    expect(directionsToward([outbound, inbound], "!!")).toEqual({ matches: [], via: null });
   });
 });
