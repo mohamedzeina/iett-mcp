@@ -1,1 +1,87 @@
 # iett-mcp
+
+[![CI](https://github.com/mohamedzeina/iett-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/mohamedzeina/iett-mcp/actions/workflows/ci.yml)
+
+An [MCP](https://modelcontextprotocol.io) server for **Istanbul public transport**. It lets AI assistants like Claude Code, Claude Desktop or Cursor answer questions about İETT bus stops and lines using live data from İETT's official web services.
+
+> **You:** Which stops are at Zincirlikuyu, and which way do the buses go?
+> **Claude:** *(calls `search_stops`)* There are 11 Zincirlikuyu stops. The main ones are 113351 (toward Beşiktaş), 113352 (toward Maslak) and 900082 (toward Söğütlüçeşme)…
+
+No API key needed. İETT's data is public.
+
+## Tools
+
+| Tool | What it does |
+|---|---|
+| `search_stops` | Find bus stops by name, optionally within a district. Ignores Turkish accents and case, so `kadikoy` finds `KADIKÖY`. Returns stop code, direction, coordinates and accessibility. |
+| `get_line_info` | Look up a line by code (`500T`, `25G`) or find lines by the places in their route name (`Sarıyer Taksim`). Returns the route ends, length, typical trip time and fare type. |
+
+All tools are read-only.
+
+## Setup
+
+```bash
+git clone https://github.com/mohamedzeina/iett-mcp.git && cd iett-mcp
+npm install
+npm run build
+```
+
+**Claude Code:**
+```bash
+claude mcp add iett -- node /absolute/path/to/iett-mcp/dist/index.js
+```
+If you open Claude Code inside this folder, it picks up the server from `.mcp.json` automatically. That version runs from source, so you don't need to build first.
+
+**Claude Desktop / Cursor** (`claude_desktop_config.json` / `.cursor/mcp.json`):
+```json
+{
+  "mcpServers": {
+    "iett": {
+      "command": "node",
+      "args": ["/absolute/path/to/iett-mcp/dist/index.js"]
+    }
+  }
+}
+```
+
+## How it works
+
+```
+AI assistant ──MCP (stdio)──► server.ts ──► search.ts (local, accent-insensitive search)
+                                  │
+                                  └──► iett/client.ts (12h in-memory cache)
+                                           └──► iett/soap.ts ──SOAP/XML──► api.ibb.gov.tr/iett
+```
+
+- **The upstream API is SOAP.** İETT exposes ASP.NET `.asmx` services that return a JSON string inside an XML envelope. `soap.ts` builds the envelope (with input escaped), unwraps the result, turns SOAP faults into readable errors, and retries network errors and 5xx responses.
+- **Download once, search locally.** İETT can't search by name, so the full lists (~15k stops, ~800 lines, about 3.7 MB) are fetched on the first call and cached for 12 hours. A failed download is never cached.
+- **Turkish-aware matching.** İETT's data mixes spellings ("Kadiköy", "Sisli", "ŞİŞLİ"), and users type without Turkish characters. `text.ts` lowercases with Turkish rules (İ→i, I→ı) and strips accents, so every spelling matches.
+- **Errors the model can act on.** When İETT is down, tools return `isError` with a message the assistant can explain, instead of crashing.
+
+## Development
+
+```bash
+npm run dev        # run the server from source
+npm test           # unit + MCP protocol tests (İETT is faked from fixtures)
+npm run smoke      # live check against the real İETT service
+npm run inspect    # open the MCP Inspector to call tools by hand
+```
+
+The tests connect a real MCP client to the server over an in-memory transport, so they cover tool registration, input validation and response format, not just helper functions.
+
+## Roadmap
+
+- [ ] `get_line_stops`: ordered stops along a line
+- [ ] `get_timetable`: scheduled departures
+- [ ] `get_live_buses`: real-time bus positions for a line
+- [ ] `find_stops_near`: stops near a coordinate or place
+- [ ] İsbike bike-share stations
+- [ ] Publish to npm and an MCP server registry
+
+## Data
+
+Data comes from İETT via the [İBB Open Data Portal](https://data.ibb.gov.tr/en/dataset/iett-ibb-web-servisi). This project is not affiliated with İETT or İBB.
+
+## License
+
+MIT
