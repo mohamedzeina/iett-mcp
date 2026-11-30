@@ -46,9 +46,29 @@ jobs:
       - run: npm test
       - run: npm run build
 
+      # Skipped when this version is already on npm, so a failed release can be re-run.
       # --loglevel verbose shows the OIDC token exchange, so a failure says why.
       - name: Publish to npm
-        run: npm publish --provenance --access public --loglevel verbose
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if npm view "iett-mcp@$version" version >/dev/null 2>&1; then
+            echo "iett-mcp@$version is already on npm; skipping."
+          else
+            npm publish --provenance --access public --loglevel verbose
+          fi
+
+      # The MCP registry checks the npm version exists. If npm staged the release
+      # for approval, wait for it (up to 30 minutes) instead of failing.
+      - name: Wait for the version on npm
+        run: |
+          version=$(node -p "require('./package.json').version")
+          for i in $(seq 1 120); do
+            if npm view "iett-mcp@$version" version >/dev/null 2>&1; then echo "iett-mcp@$version is live."; exit 0; fi
+            [ "$i" = 1 ] && echo "::notice::iett-mcp@$version isn't on npm yet. If it was staged, approve it on npmjs.com."
+            sleep 15
+          done
+          echo "::error::iett-mcp@$version didn't appear on npm within 30 minutes."
+          exit 1
 
       - name: Install mcp-publisher
         run: |
