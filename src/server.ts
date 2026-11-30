@@ -48,6 +48,16 @@ function formatLine(l: Line): string {
   return `- ${parts.join(" | ")}`;
 }
 
+/** Response for a line code that doesn't exist, with close matches as hints. */
+function unknownLine(lines: Line[], input: string): ToolResult {
+  const similar = findLines(lines, input, 5).results;
+  const hint = similar.length ? ` Similar lines: ${similar.map((l) => l.code).join(", ")}.` : "";
+  return ok(`There is no İETT line with code "${input}".${hint} Use get_line_info to search by route name.`, {
+    line: input,
+    found: false,
+  });
+}
+
 function formatDirection(d: LineDirection): string {
   const stops = d.stops.map(
     (s, i) => `  ${i + 1}. ${s.name} (stop code ${s.code}${s.district ? `, ${s.district}` : ""})`,
@@ -144,14 +154,7 @@ export function createServer(client: IettClient = new IettClient()): McpServer {
       safely(async () => {
         const lines = await client.getAllLines();
         const match = resolveLine(lines, line);
-        if (!match) {
-          const similar = findLines(lines, line, 5).results;
-          const hint = similar.length ? ` Similar lines: ${similar.map((l) => l.code).join(", ")}.` : "";
-          return ok(`There is no İETT line with code "${line}".${hint} Use get_line_info to search by route name.`, {
-            line,
-            directions: [],
-          });
-        }
+        if (!match) return unknownLine(lines, line);
 
         const { directions } = await client.getLineStops(match.code);
         if (directions.length === 0) {
