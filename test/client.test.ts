@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { IettClient, parseIstanbulTime, toLine, toLineStops, toLiveBus, toStop, toTimetable, type RawStop } from "../src/iett/client.js";
-import { fakeIettFetch, rawLive500T, rawStops } from "./helpers.js";
+import { fakeIettFetch, rawLive500T, rawStops, soapResponse } from "./helpers.js";
 
 describe("toStop", () => {
   it("parses İETT's WKT coordinates and flags", () => {
@@ -201,5 +201,46 @@ describe("IettClient.getTimetable", () => {
       "04:10", "04:15", "04:20", "08:00", "08:10", "08:20", "21:10", "21:30", "21:50", "22:10", "22:30",
     ]);
     expect(fake.calls).toEqual(["GetPlanlananSeferSaati_json"]);
+  });
+});
+
+describe("malformed İETT data", () => {
+  const respond = (op: string, data: unknown) =>
+    (async () => new Response(soapResponse(op, data))) as typeof fetch;
+
+  it("skips malformed stops instead of failing the whole list", async () => {
+    const data = [
+      { SDURAKKODU: 1, SDURAKADI: null },
+      { SDURAKKODU: "2", SDURAKADI: "CODE IS A STRING" },
+      null,
+      42,
+      { SDURAKKODU: 3, SDURAKADI: "GOOD", KOORDINAT: 12345, ILCEADI: 7, ENGELLIKULLANIM: true },
+    ];
+    const stops = await new IettClient({ fetch: respond("GetDurak_json", data) }).getAllStops();
+    expect(stops).toEqual([
+      { code: 3, name: "GOOD", district: null, direction: null, lat: null, lon: null, wheelchairAccessible: null, smartDisplay: null },
+    ]);
+  });
+
+  it("skips malformed lines and live buses", async () => {
+    const lines = await new IettClient({
+      fetch: respond("GetHat_json", [{ SHATKODU: "", SHATADI: "X" }, { SHATKODU: "1A", SHATADI: "A - B", HAT_UZUNLUGU: "12" }]),
+    }).getAllLines();
+    expect(lines).toEqual([{ code: "1A", name: "A - B", fare: null, lengthKm: null, tripMinutes: null }]);
+
+    const buses = await new IettClient({
+      fetch: respond("GetHatOtoKonum_json", [{ kapino: null, hatkodu: "1A" }, { kapino: "B-1", hatkodu: "1A", enlem: 41 }]),
+    }).getLiveBuses("1A");
+    expect(buses.map((b) => [b.vehicle, b.lat])).toEqual([["B-1", null]]);
+  });
+
+  it("reports a clear error when İETT sends something other than a list", async () => {
+    for (const data of [{ error: "x" }, "text", null]) {
+      const client = new IettClient({ fetch: respond("GetDurak_json", data) });
+      await expect(client.getAllStops()).rejects.toThrow("İETT returned data in an unexpected format.");
+    }
+    await expect(
+      new IettClient({ fetch: respond("GetPlanlananSeferSaati_json", { rows: [] }) }).getTimetable("1A"),
+    ).rejects.toThrow("unexpected format");
   });
 });

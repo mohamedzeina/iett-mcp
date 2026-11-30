@@ -52,37 +52,58 @@ export interface Line {
   tripMinutes: number | null;
 }
 
-function parsePoint(wkt: string | null): { lat: number | null; lon: number | null } {
-  const m = wkt?.match(/POINT\s*\(\s*([-\d.]+)\s+([-\d.]+)\s*\)/i);
+/** A trimmed string, or null for anything else (İETT sometimes sends null or other types). */
+function text(v: unknown): string | null {
+  return typeof v === "string" ? v.trim() || null : null;
+}
+
+const isRecord = (r: unknown): r is Record<string, unknown> => typeof r === "object" && r !== null;
+
+/**
+ * Validate that İETT sent a list, then keep only the records `isValid`
+ * accepts. One malformed row shouldn't hide the other 15,000 stops.
+ */
+export function mapRecords<R, T>(raw: unknown, isValid: (r: Record<string, unknown>) => boolean, map: (r: R) => T): T[] {
+  if (!Array.isArray(raw)) throw new IettError("İETT returned data in an unexpected format.");
+  return raw.filter((r) => isRecord(r) && isValid(r)).map((r) => map(r as R));
+}
+
+export const isValidStop = (r: Record<string, unknown>) =>
+  typeof r.SDURAKKODU === "number" && Number.isFinite(r.SDURAKKODU) && text(r.SDURAKADI) != null;
+export const isValidLine = (r: Record<string, unknown>) => text(r.SHATKODU) != null && text(r.SHATADI) != null;
+export const isValidLiveBus = (r: Record<string, unknown>) => text(r.kapino) != null && text(r.hatkodu) != null;
+
+function parsePoint(wkt: unknown): { lat: number | null; lon: number | null } {
+  const m = text(wkt)?.match(/POINT\s*\(\s*([-\d.]+)\s+([-\d.]+)\s*\)/i);
   if (!m) return { lat: null, lon: null };
   return { lon: Number(m[1]), lat: Number(m[2]) };
 }
 
-function yesNo(value: string | null, yes: string): boolean | null {
-  if (!value) return null;
-  return value.trim().toLocaleLowerCase("tr-TR") === yes;
+function yesNo(value: unknown, yes: string): boolean | null {
+  const v = text(value);
+  return v == null ? null : v.toLocaleLowerCase("tr-TR") === yes;
 }
 
 export function toStop(raw: RawStop): Stop {
   return {
     code: raw.SDURAKKODU,
-    name: raw.SDURAKADI.trim(),
-    district: raw.ILCEADI?.trim() || null,
-    direction: raw.SYON?.trim() || null,
+    name: text(raw.SDURAKADI) ?? "",
+    district: text(raw.ILCEADI),
+    direction: text(raw.SYON),
     ...parsePoint(raw.KOORDINAT),
     wheelchairAccessible: yesNo(raw.ENGELLIKULLANIM, "uygun"),
-    smartDisplay: raw.AKILLI ? raw.AKILLI.trim().toUpperCase() !== "YOK" : null,
+    smartDisplay: text(raw.AKILLI) == null ? null : text(raw.AKILLI)!.toUpperCase() !== "YOK",
   };
 }
 
-const round = (n: number | null, digits: number) =>
-  n == null ? null : Math.round(n * 10 ** digits) / 10 ** digits;
+const round = (n: unknown, digits: number) =>
+  typeof n === "number" && Number.isFinite(n) ? Math.round(n * 10 ** digits) / 10 ** digits : null;
 
 export function toLine(raw: RawLine): Line {
   return {
-    code: raw.SHATKODU.trim(),
-    name: raw.SHATADI.trim(),
-    fare: raw.TARIFE?.trim() || null,
+    code: text(raw.SHATKODU) ?? "",
+    name: text(raw.SHATADI) ?? "",
+    fare: text(raw.TARIFE),
     lengthKm: round(raw.HAT_UZUNLUGU, 1),
     tripMinutes: round(raw.SEFER_SURESI, 0),
   };
@@ -175,14 +196,14 @@ export function parseIstanbulTime(value: string | null): string | null {
 
 export function toLiveBus(raw: RawLiveBus): LiveBus {
   return {
-    vehicle: raw.kapino.trim(),
-    line: raw.hatkodu.trim(),
-    direction: raw.guzergahkodu?.match(/_([GD])_/)?.[1] ?? null,
-    destination: raw.yon?.trim() || null,
-    lat: toNumber(raw.enlem ?? undefined),
-    lon: toNumber(raw.boylam ?? undefined),
-    nearestStopCode: toNumber(raw.yakinDurakKodu ?? undefined),
-    updatedAt: parseIstanbulTime(raw.son_konum_zamani),
+    vehicle: text(raw.kapino) ?? "",
+    line: text(raw.hatkodu) ?? "",
+    direction: text(raw.guzergahkodu)?.match(/_([GD])_/)?.[1] ?? null,
+    destination: text(raw.yon),
+    lat: toNumber(text(raw.enlem) ?? undefined),
+    lon: toNumber(text(raw.boylam) ?? undefined),
+    nearestStopCode: toNumber(text(raw.yakinDurakKodu) ?? undefined),
+    updatedAt: parseIstanbulTime(text(raw.son_konum_zamani)),
   };
 }
 
@@ -215,13 +236,15 @@ export interface Timetable {
 const DAY_TYPES: Record<string, DayType> = { I: "weekday", C: "saturday", P: "sunday" };
 
 /** Map, validate and de-duplicate İETT's departures (route variants can repeat a time). */
-export function toTimetable(line: string, rows: RawDeparture[]): Timetable {
+export function toTimetable(line: string, rows: unknown): Timetable {
+  if (!Array.isArray(rows)) throw new IettError("İETT returned data in an unexpected format.");
   const seen = new Set<string>();
   const departures: Departure[] = [];
-  for (const r of rows) {
-    const direction = r.SYON?.trim();
-    const dayType = DAY_TYPES[r.SGUNTIPI?.trim() ?? ""];
-    const time = r.DT?.trim();
+  for (const r of rows as RawDeparture[]) {
+    if (!isRecord(r)) continue;
+    const direction = text(r.SYON);
+    const dayType = DAY_TYPES[text(r.SGUNTIPI) ?? ""];
+    const time = text(r.DT);
     if (!direction || !dayType || !time || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) continue;
     const key = `${direction}|${dayType}|${time}`;
     if (seen.has(key)) continue;
@@ -266,7 +289,7 @@ export class IettClient {
   getAllStops(): Promise<Stop[]> {
     this.stops = this.cached(this.stops, async () => {
       const raw = await callSoapJson<RawStop[]>(ROUTE_SERVICE, "GetDurak_json", { DurakKodu: "" }, this.opts);
-      return raw.map(toStop);
+      return mapRecords(raw, isValidStop, toStop);
     });
     return this.stops.value;
   }
@@ -274,7 +297,7 @@ export class IettClient {
   getAllLines(): Promise<Line[]> {
     this.lines = this.cached(this.lines, async () => {
       const raw = await callSoapJson<RawLine[]>(ROUTE_SERVICE, "GetHat_json", { HatKodu: "" }, this.opts);
-      return raw.map(toLine);
+      return mapRecords(raw, isValidLine, toLine);
     });
     return this.lines.value;
   }
@@ -324,7 +347,7 @@ export class IettClient {
           ...this.opts,
           retries: 0,
         });
-        return raw.map(toLiveBus);
+        return mapRecords(raw, isValidLiveBus, toLiveBus);
       },
       ttl,
     );
