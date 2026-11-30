@@ -18,6 +18,7 @@ No API key needed. İETT's data is public.
 | `get_line_info` | Look up a line by code (`500T`, `25G`) or find lines by the places in their route name (`Sarıyer Taksim`). Returns the route ends, length, typical trip time and fare type. |
 | `get_line_stops` | List a line's stops in travel order, for each direction. Optional `toward` returns only the direction heading to a place. Codes match loosely, so `78s` finds `78Ş`. |
 | `get_live_buses` | Where a line's buses are right now, placed on the route by their nearest stop. With `stop_code`, lists only the buses still heading to that stop and how many stops away each one is. |
+| `get_timetable` | Scheduled departures from each direction's first stop: today's next buses with the wait, first and last bus, or a whole day grouped by hour, for weekdays, Saturdays or Sundays. |
 
 All tools are read-only.
 
@@ -60,6 +61,7 @@ AI assistant ──MCP (stdio)──► server.ts ──► search.ts (local, ac
 - **Download once, search locally.** İETT can't search by name, so the full lists (~15k stops, ~800 lines, about 3.7 MB) are fetched on the first call and cached for 12 hours. Each line's stop list is cached the same way. A failed download is never cached.
 - **Live data has a quota.** İETT's fleet service allows about 100 requests per hour. Live positions are cached for 30 seconds per line, every call goes through a 90-per-hour sliding-window budget (`rateLimit.ts`), and failed calls aren't retried. When the budget runs out, the tool says when live data will be back.
 - **Positions mean more on the route.** A raw GPS point says little. `live.ts` matches each bus's nearest stop against the line's stop list, so the tool can say "5 stops away" and flag reports older than 5 minutes.
+- **Service days run past midnight.** A line's day can run from 05:40 to 00:20, and night lines run 23:40 to 05:20. `schedule.ts` uses İETT's listing order, where a jump back of more than 12 hours marks midnight, so "next bus" stays right after midnight. It also checks the previous day's late departures. A "largest gap" rule would fail for lines that only run mornings and evenings.
 - **Turkish-aware matching.** İETT's data mixes spellings ("Kadiköy", "Sisli", "ŞİŞLİ"), and users type without Turkish characters. `text.ts` lowercases with Turkish rules (İ→i, I→ı) and strips accents, so every spelling matches.
 - **Errors the model can act on.** When İETT is down, tools return `isError` with a message the assistant can explain, instead of crashing.
 
@@ -77,7 +79,7 @@ The tests connect a real MCP client to the server over an in-memory transport, s
 ## Roadmap
 
 - [x] `get_line_stops`: ordered stops along a line
-- [ ] `get_timetable`: scheduled departures
+- [x] `get_timetable`: scheduled departures
 - [x] `get_live_buses`: real-time bus positions for a line
 - [x] `find_stops_near`: stops near a coordinate
 - [ ] İsbike bike-share stations
