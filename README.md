@@ -15,6 +15,7 @@ No API key needed. İETT's data is public.
 |---|---|
 | `search_stops` | Find bus stops by name, optionally within a district. Ignores Turkish accents and case, so `kadikoy` finds `KADIKÖY`. Returns stop code, direction, coordinates and accessibility. |
 | `get_line_info` | Look up a line by code (`500T`, `25G`) or find lines by the places in their route name (`Sarıyer Taksim`). Returns the route ends, length, typical trip time and fare type. |
+| `get_line_stops` | List a line's stops in travel order, for each direction. Optional `toward` returns only the direction heading to a place. Codes match loosely, so `78s` finds `78Ş`. |
 
 All tools are read-only.
 
@@ -53,8 +54,8 @@ AI assistant ──MCP (stdio)──► server.ts ──► search.ts (local, ac
                                            └──► iett/soap.ts ──SOAP/XML──► api.ibb.gov.tr/iett
 ```
 
-- **The upstream API is SOAP.** İETT exposes ASP.NET `.asmx` services that return a JSON string inside an XML envelope. `soap.ts` builds the envelope (with input escaped), unwraps the result, turns SOAP faults into readable errors, and retries network errors and 5xx responses.
-- **Download once, search locally.** İETT can't search by name, so the full lists (~15k stops, ~800 lines, about 3.7 MB) are fetched on the first call and cached for 12 hours. A failed download is never cached.
+- **The upstream API is SOAP.** İETT exposes ASP.NET `.asmx` services. Some return a JSON string inside the XML envelope; the stop-detail service returns an XML DataSet. `soap.ts` builds the envelope (with input escaped), parses both response styles, turns SOAP faults into readable errors, and retries network errors and 5xx responses.
+- **Download once, search locally.** İETT can't search by name, so the full lists (~15k stops, ~800 lines, about 3.7 MB) are fetched on the first call and cached for 12 hours. Each line's stop list is cached the same way. A failed download is never cached.
 - **Turkish-aware matching.** İETT's data mixes spellings ("Kadiköy", "Sisli", "ŞİŞLİ"), and users type without Turkish characters. `text.ts` lowercases with Turkish rules (İ→i, I→ı) and strips accents, so every spelling matches.
 - **Errors the model can act on.** When İETT is down, tools return `isError` with a message the assistant can explain, instead of crashing.
 
@@ -71,7 +72,7 @@ The tests connect a real MCP client to the server over an in-memory transport, s
 
 ## Roadmap
 
-- [ ] `get_line_stops`: ordered stops along a line
+- [x] `get_line_stops`: ordered stops along a line
 - [ ] `get_timetable`: scheduled departures
 - [ ] `get_live_buses`: real-time bus positions for a line
 - [ ] `find_stops_near`: stops near a coordinate or place
