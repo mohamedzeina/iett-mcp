@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { toLine, toStop, type RawLine, type RawStop } from "../src/iett/client.js";
-import { findLines, nearbyStops, resolveLine, searchStops } from "../src/search.js";
+import { findLines, nearbyStops, resolveLine, routeEnds, searchStops } from "../src/search.js";
 import { rawLines, rawStops } from "./helpers.js";
 
 const stops = (rawStops as RawStop[]).map(toStop);
@@ -106,5 +106,25 @@ describe("nearbyStops", () => {
   it("skips stops without coordinates", () => {
     const blind = stops.map((s) => ({ ...s, lat: null, lon: null }));
     expect(nearbyStops(blind, lat, lon, { radiusM: 5000, limit: 10 }).total).toBe(0);
+  });
+});
+
+describe("routeEnds", () => {
+  it("reads the ends from İETT's line name formats", () => {
+    expect(routeEnds("SARIYER - TAKSİM")).toEqual({ from: "SARIYER", to: "TAKSİM" });
+    expect(routeEnds("ARNAVUTKÖY-CEBECI")).toEqual({ from: "ARNAVUTKÖY", to: "CEBECI" });
+    expect(routeEnds("OLİMPİYATKÖY METRO - GÜVERCİNTEPE - TEKSTİLKENT EVLERİ")).toEqual({
+      from: "OLİMPİYATKÖY METRO",
+      to: "TEKSTİLKENT EVLERİ",
+    });
+  });
+
+  it("prefers spaced dashes, so hyphenated place names stay whole", () => {
+    expect(routeEnds("ZİNCİRLİKUYU-ÜNİVERSİTE - TAKSİM")).toEqual({ from: "ZİNCİRLİKUYU-ÜNİVERSİTE", to: "TAKSİM" });
+  });
+
+  it("returns null when there's only one place", () => {
+    expect(routeEnds("KADIKÖY")).toBeNull();
+    expect(routeEnds(" - ")).toBeNull();
   });
 });

@@ -5,7 +5,7 @@ import { IettError } from "./iett/soap.js";
 import { arrivalsAtStop, placeBuses, STALE_AFTER_SECONDS, type PlacedBus } from "./live.js";
 import { istanbulClock, nextDepartures, summarizeDay } from "./schedule.js";
 import type { DayType } from "./iett/client.js";
-import { findLines, nearbyStops, resolveLine, searchStops } from "./search.js";
+import { findLines, nearbyStops, resolveLine, routeEnds, searchStops } from "./search.js";
 import { isInIstanbul } from "./geo.js";
 import { normalize } from "./text.js";
 
@@ -364,11 +364,11 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
         }
 
         // Label directions by their end stops, falling back to the line name ("A - B": G is A→B).
-        const [nameFrom, nameTo] = match.name.split(" - ").map((x) => x.trim());
+        const ends = routeEnds(match.name) ?? { from: match.name, to: match.name };
         const label = (dir: string) => {
           const d = route.directions.find((r) => r.direction === dir);
           if (d) return { from: d.from, to: d.to };
-          return dir === "D" ? { from: nameTo ?? "?", to: nameFrom ?? "?" } : { from: nameFrom ?? "?", to: nameTo ?? "?" };
+          return dir === "D" ? { from: ends.to, to: ends.from } : ends;
         };
 
         // Outbound (G) first, like get_line_stops.

@@ -108,3 +108,15 @@ export function nearbyStops(stops: Stop[], lat: number, lon: number, opts: { rad
   matches.sort((a, b) => a.distanceM - b.distanceM);
   return { total: matches.length, results: matches.slice(0, opts.limit) };
 }
+
+/**
+ * The two ends of a line from its name. Most names are "A - B", but İETT
+ * also uses "A-B" (155 of 781 lines) and "A - B - C" via points; take the
+ * first and last part. Spaced dashes win, since a place name can contain a
+ * bare hyphen.
+ */
+export function routeEnds(name: string): { from: string; to: string } | null {
+  const spaced = name.split(/\s+-\s+/);
+  const parts = (spaced.length > 1 ? spaced : name.split("-")).map((p) => p.trim()).filter(Boolean);
+  return parts.length >= 2 ? { from: parts[0]!, to: parts[parts.length - 1]! } : null;
+}
