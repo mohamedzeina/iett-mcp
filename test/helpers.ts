@@ -1,6 +1,7 @@
 import stops from "./fixtures/stops.json" with { type: "json" };
 import lines from "./fixtures/lines.json" with { type: "json" };
 import live500T from "./fixtures/live-500T.json" with { type: "json" };
+import timetable500T from "./fixtures/timetable-500T.json" with { type: "json" };
 import { readFileSync } from "node:fs";
 import { escapeXml } from "../src/iett/soap.js";
 
@@ -10,6 +11,9 @@ export const rawLines = lines;
 
 /** Real GetHatOtoKonum_json records for 500T. */
 export const rawLive500T = live500T;
+
+/** Real GetPlanlananSeferSaati_json rows for 500T, trimmed to a few per direction and day type. */
+export const rawTimetable500T = timetable500T;
 
 /** Made-up live positions for 25G, placed at stops from the 25G stop fixture. */
 export const rawLive25G = [
@@ -51,6 +55,10 @@ export function fakeIettFetch() {
     if (op === "DurakDetay_GYY") {
       const is25G = String(init?.body).includes("<hat_kodu>25G</hat_kodu>");
       return new Response(is25G ? lineStops25G : emptyDataSet, { status: 200 });
+    }
+    if (op === "GetPlanlananSeferSaati_json") {
+      const data = String(init?.body).includes("<HatKodu>500T<") ? rawTimetable500T : [];
+      return new Response(soapResponse(op, data), { status: 200 });
     }
     if (op === "GetHatOtoKonum_json") {
       const body = String(init?.body);

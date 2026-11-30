@@ -4,6 +4,7 @@ import { callSoapDataSet, callSoapJson, IettError, type DataSetRow, type SoapOpt
 const ROUTE_SERVICE = "UlasimAnaVeri/HatDurakGuzergah.asmx";
 const STOP_DETAIL_SERVICE = "ibb/ibb.asmx";
 const FLEET_SERVICE = "FiloDurum/SeferGerceklesme.asmx";
+const TIMETABLE_SERVICE = "UlasimAnaVeri/PlanlananSeferSaati.asmx";
 const LIVE_CACHE_TTL_MS = 30 * 1000;
 /** İETT documents a limit of 100 requests/hour for the fleet service; keep a margin. */
 const LIVE_REQUESTS_PER_HOUR = 90;
@@ -185,6 +186,51 @@ export function toLiveBus(raw: RawLiveBus): LiveBus {
   };
 }
 
+/** Raw scheduled departure as returned by GetPlanlananSeferSaati_json. */
+export interface RawDeparture {
+  SHATKODU: string;
+  HATADI: string | null;
+  /** Route code; İETT spells the field this way (the docs say SGUZERGAH). */
+  SGUZERAH: string | null;
+  SYON: string | null;
+  SGUNTIPI: string | null;
+  DT: string | null;
+}
+
+export type DayType = "weekday" | "saturday" | "sunday";
+
+export interface Departure {
+  /** "G" or "D", matching getLineStops. */
+  direction: string;
+  dayType: DayType;
+  /** Departure from the direction's first stop, "HH:MM" in Istanbul time. */
+  time: string;
+}
+
+export interface Timetable {
+  line: string;
+  departures: Departure[];
+}
+
+const DAY_TYPES: Record<string, DayType> = { I: "weekday", C: "saturday", P: "sunday" };
+
+/** Map, validate and de-duplicate İETT's departures (route variants can repeat a time). */
+export function toTimetable(line: string, rows: RawDeparture[]): Timetable {
+  const seen = new Set<string>();
+  const departures: Departure[] = [];
+  for (const r of rows) {
+    const direction = r.SYON?.trim();
+    const dayType = DAY_TYPES[r.SGUNTIPI?.trim() ?? ""];
+    const time = r.DT?.trim();
+    if (!direction || !dayType || !time || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) continue;
+    const key = `${direction}|${dayType}|${time}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    departures.push({ direction, dayType, time });
+  }
+  return { line, departures };
+}
+
 interface CacheEntry<T> {
   expiresAt: number;
   value: Promise<T>;
@@ -206,6 +252,7 @@ export class IettClient {
   private lines?: CacheEntry<Line[]>;
   private lineStops = new Map<string, CacheEntry<LineStops>>();
   private liveBuses = new Map<string, CacheEntry<LiveBus[]>>();
+  private timetables = new Map<string, CacheEntry<Timetable>>();
   private readonly ttl: number;
   private readonly now: () => number;
   private readonly liveLimiter: RateLimiter;
@@ -242,6 +289,16 @@ export class IettClient {
       return toLineStops(code, rows);
     });
     this.lineStops.set(code, entry);
+    return entry.value;
+  }
+
+  /** Scheduled departures for a line. `code` must be İETT's exact line code. */
+  getTimetable(code: string): Promise<Timetable> {
+    const entry = this.cached(this.timetables.get(code), async () => {
+      const rows = await callSoapJson<RawDeparture[]>(TIMETABLE_SERVICE, "GetPlanlananSeferSaati_json", { HatKodu: code }, this.opts);
+      return toTimetable(code, rows);
+    });
+    this.timetables.set(code, entry);
     return entry.value;
   }
 

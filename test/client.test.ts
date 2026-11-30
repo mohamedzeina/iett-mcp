@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { IettClient, parseIstanbulTime, toLine, toLineStops, toLiveBus, toStop, type RawStop } from "../src/iett/client.js";
+import { IettClient, parseIstanbulTime, toLine, toLineStops, toLiveBus, toStop, toTimetable, type RawStop } from "../src/iett/client.js";
 import { fakeIettFetch, rawLive500T, rawStops } from "./helpers.js";
 
 describe("toStop", () => {
@@ -164,5 +164,42 @@ describe("IettClient.getLiveBuses", () => {
     const client = new IettClient({ fetch: down, retries: 3 });
     await expect(client.getLiveBuses("500T")).rejects.toThrow(/HTTP 503/);
     expect(calls).toBe(1);
+  });
+});
+
+describe("toTimetable", () => {
+  const row = { SHATKODU: "X1", HATADI: "A - B", SGUZERAH: "X1_G_D0", SYON: "G", SGUNTIPI: "I", DT: "08:00" };
+
+  it("maps day types and keeps İETT's times", () => {
+    const t = toTimetable("X1", [row, { ...row, SGUNTIPI: "C" }, { ...row, SGUNTIPI: "P", SYON: "D", DT: "00:20" }]);
+    expect(t.departures).toEqual([
+      { direction: "G", dayType: "weekday", time: "08:00" },
+      { direction: "G", dayType: "saturday", time: "08:00" },
+      { direction: "D", dayType: "sunday", time: "00:20" },
+    ]);
+  });
+
+  it("drops duplicates from route variants and malformed rows", () => {
+    const t = toTimetable("X1", [
+      row,
+      { ...row, SGUZERAH: "X1_G_D6074" },
+      { ...row, DT: "25:00" },
+      { ...row, DT: null },
+      { ...row, SGUNTIPI: "?" },
+    ]);
+    expect(t.departures).toHaveLength(1);
+  });
+});
+
+describe("IettClient.getTimetable", () => {
+  it("fetches and caches a line's timetable", async () => {
+    const fake = fakeIettFetch();
+    const client = new IettClient({ fetch: fake.fetch });
+    const t = await client.getTimetable("500T");
+    await client.getTimetable("500T");
+    expect(t.departures.filter((d) => d.direction === "G" && d.dayType === "weekday").map((d) => d.time)).toEqual([
+      "04:10", "04:15", "04:20", "08:00", "08:10", "08:20", "21:50", "22:10", "22:30",
+    ]);
+    expect(fake.calls).toEqual(["GetPlanlananSeferSaati_json"]);
   });
 });

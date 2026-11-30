@@ -1,0 +1,562 @@
+[
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_G_D0",
+    "SYON": "G",
+    "SGUNTIPI": "I",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "04:10"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_G_D0",
+    "SYON": "G",
+    "SGUNTIPI": "I",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "04:15"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_G_D0",
+    "SYON": "G",
+    "SGUNTIPI": "I",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "04:20"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_G_D0",
+    "SYON": "G",
+    "SGUNTIPI": "I",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "08:00"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_G_D0",
+    "SYON": "G",
+    "SGUNTIPI": "I",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "08:10"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_G_D0",
+    "SYON": "G",
+    "SGUNTIPI": "I",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "08:20"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_G_D0",
+    "SYON": "G",
+    "SGUNTIPI": "I",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "21:50"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_G_D0",
+    "SYON": "G",
+    "SGUNTIPI": "I",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "22:10"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_G_D0",
+    "SYON": "G",
+    "SGUNTIPI": "I",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "22:30"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_G_D0",
+    "SYON": "G",
+    "SGUNTIPI": "C",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "04:10"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_G_D0",
+    "SYON": "G",
+    "SGUNTIPI": "C",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "04:20"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_G_D0",
+    "SYON": "G",
+    "SGUNTIPI": "C",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "04:30"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_G_D0",
+    "SYON": "G",
+    "SGUNTIPI": "C",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "08:00"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_G_D0",
+    "SYON": "G",
+    "SGUNTIPI": "C",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "08:10"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_G_D0",
+    "SYON": "G",
+    "SGUNTIPI": "C",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "08:20"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_G_D0",
+    "SYON": "G",
+    "SGUNTIPI": "C",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "22:00"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_G_D0",
+    "SYON": "G",
+    "SGUNTIPI": "C",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "22:15"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_G_D0",
+    "SYON": "G",
+    "SGUNTIPI": "C",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "22:30"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_G_D0",
+    "SYON": "G",
+    "SGUNTIPI": "P",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "04:10"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_G_D0",
+    "SYON": "G",
+    "SGUNTIPI": "P",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "04:25"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_G_D0",
+    "SYON": "G",
+    "SGUNTIPI": "P",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "04:40"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_G_D0",
+    "SYON": "G",
+    "SGUNTIPI": "P",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "08:00"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_G_D0",
+    "SYON": "G",
+    "SGUNTIPI": "P",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "08:08"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_G_D0",
+    "SYON": "G",
+    "SGUNTIPI": "P",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "08:16"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_G_D0",
+    "SYON": "G",
+    "SGUNTIPI": "P",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "08:24"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_G_D0",
+    "SYON": "G",
+    "SGUNTIPI": "P",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "22:00"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_G_D0",
+    "SYON": "G",
+    "SGUNTIPI": "P",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "22:15"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_G_D0",
+    "SYON": "G",
+    "SGUNTIPI": "P",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "22:30"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_D_D0",
+    "SYON": "D",
+    "SGUNTIPI": "I",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "05:40"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_D_D0",
+    "SYON": "D",
+    "SGUNTIPI": "I",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "05:50"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_D_D0",
+    "SYON": "D",
+    "SGUNTIPI": "I",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "06:00"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_D_D0",
+    "SYON": "D",
+    "SGUNTIPI": "I",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "08:00"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_D_D0",
+    "SYON": "D",
+    "SGUNTIPI": "I",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "08:08"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_D_D0",
+    "SYON": "D",
+    "SGUNTIPI": "I",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "08:16"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_D_D0",
+    "SYON": "D",
+    "SGUNTIPI": "I",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "08:24"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_D_D0",
+    "SYON": "D",
+    "SGUNTIPI": "I",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "23:45"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_D_D0",
+    "SYON": "D",
+    "SGUNTIPI": "I",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "00:00"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_D_D0",
+    "SYON": "D",
+    "SGUNTIPI": "I",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "00:20"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_D_D0",
+    "SYON": "D",
+    "SGUNTIPI": "C",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "05:50"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_D_D0",
+    "SYON": "D",
+    "SGUNTIPI": "C",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "06:05"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_D_D0",
+    "SYON": "D",
+    "SGUNTIPI": "C",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "06:20"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_D_D0",
+    "SYON": "D",
+    "SGUNTIPI": "C",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "08:00"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_D_D0",
+    "SYON": "D",
+    "SGUNTIPI": "C",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "08:10"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_D_D0",
+    "SYON": "D",
+    "SGUNTIPI": "C",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "08:20"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_D_D0",
+    "SYON": "D",
+    "SGUNTIPI": "C",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "23:45"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_D_D0",
+    "SYON": "D",
+    "SGUNTIPI": "C",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "00:00"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_D_D0",
+    "SYON": "D",
+    "SGUNTIPI": "C",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "00:20"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_D_D0",
+    "SYON": "D",
+    "SGUNTIPI": "P",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "05:50"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_D_D0",
+    "SYON": "D",
+    "SGUNTIPI": "P",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "06:05"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_D_D0",
+    "SYON": "D",
+    "SGUNTIPI": "P",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "06:20"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_D_D0",
+    "SYON": "D",
+    "SGUNTIPI": "P",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "08:00"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_D_D0",
+    "SYON": "D",
+    "SGUNTIPI": "P",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "08:10"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_D_D0",
+    "SYON": "D",
+    "SGUNTIPI": "P",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "08:20"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_D_D0",
+    "SYON": "D",
+    "SGUNTIPI": "P",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "00:00"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_D_D0",
+    "SYON": "D",
+    "SGUNTIPI": "P",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "00:15"
+  },
+  {
+    "SHATKODU": "500T",
+    "HATADI": "TUZLA ŞİFA MAHALLESİ - CEVİZLİBAĞ",
+    "SGUZERAH": "500T_D_D0",
+    "SYON": "D",
+    "SGUNTIPI": "P",
+    "GUZERGAH_ISARETI": null,
+    "SSERVISTIPI": "ÖHO",
+    "DT": "00:30"
+  }
+]
