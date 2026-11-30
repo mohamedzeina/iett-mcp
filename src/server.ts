@@ -9,7 +9,7 @@ import { directionsToward, findLines, nearbyStops, normalizeLineCode, resolveLin
 import { distanceMeters, isInIstanbul } from "./geo.js";
 import { GeocodeError, Geocoder, OSM_ATTRIBUTION } from "./geocode.js";
 import { normalize, tokens } from "./text.js";
-import { distanceClock, findDirectRoutes, minutesPerKm, PACE_RANGE, WALK_M_PER_MIN, type RouteOption } from "./route.js";
+import { distanceClock, findDirectRoutes, findTransferRoutes, minutesPerKm, PACE_RANGE, transferLinks, TRANSFER_PENALTY_MIN, TRANSFER_WALK_M, WALK_M_PER_MIN, type Leg, type RouteOption } from "./route.js";
 import { VERSION } from "./version.js";
 
 export const SERVER_NAME = "iett";
@@ -543,7 +543,8 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
         "a place name or address (looked up like find_place), an İETT stop name ('Halkalı Marmaray'), a stop code, " +
         "or 'latitude,longitude'. Only buses heading the right way are returned. Check the resolved places in the " +
         "answer match what the user meant. The first call downloads every route and can take about 20 seconds. " +
-        "Transfers are not planned: if nothing direct exists, say so and suggest find_stops_near or a larger walk.",
+        "When no line goes directly, it returns routes with one change of bus instead (same stop or a short walk " +
+        "apart); it never plans two changes.",
       inputSchema: {
         from: z.string().trim().min(2).max(MAX_TEXT).describe("Start: place, stop name, stop code or 'lat,lon'"),
         to: z.string().trim().min(2).max(MAX_TEXT).describe("Destination: place, stop name, stop code or 'lat,lon'"),
@@ -596,51 +597,110 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
         const toEnd = (list: TripEnd["stops"]) => list.map((s) => ({ code: s.code, walkM: s.distanceM }));
         const clock = distanceClock(paceIndex(network, lines));
         const options = findDirectRoutes(network, toEnd(start.end.stops), toEnd(end.end.stops), limit, clock);
-        if (!options.length) {
-          return info(
-            `${header}: no İETT line goes directly between stops within ${walk_m} m of each end. ` +
-              "A change of bus may be needed; this tool doesn't plan transfers. Try a larger walk_m, or check " +
-              "find_stops_near at each end and the lines' stops with get_line_stops.",
-            { ...ends, total: 0, results: [] },
-          );
-        }
 
         const names = new Map(lines.map((l) => [normalizeLineCode(l.code), l.name]));
         const routes = new Map(network.map((r) => [r.line, r]));
+        const nameOf = (code: string) => names.get(normalizeLineCode(code)) ?? null;
+        const disruptionsFor = (code: string) => {
+          const key = normalizeLineCode(code);
+          const notes = (announcements ?? []).filter((a) => normalizeLineCode(a.line) === key);
+          return { notices: notes.filter((a) => a.kind === "notice").map((a) => a.message), cancelledTrips: notes.filter((a) => a.kind === "trip").length };
+        };
+        type NextBus = { vehicle: string; stopsAway: number; etaMinutes: number; ageSeconds: number | null; stale: boolean };
+        /** Nearest live bus still heading to a boarding point (a stop number on one direction). */
+        const liveFor = async (
+          code: string,
+          direction: string,
+          board: { code: number; stopNumber: number },
+        ): Promise<{ nextBus: NextBus | null; liveNote: string | null }> => {
+          try {
+            const buses = await client.getLiveBuses(code);
+            const arrival = arrivalsAtStop(buses, routes.get(code)!, board.code, now()).find((a) => a.direction === direction);
+            // Measure to this boarding point: on a line passing the stop twice, a bus already
+            // past it would otherwise count toward the later pass.
+            const bus = (arrival?.approaching ?? [])
+              .filter((b) => b.stopNumber != null && b.stopNumber <= board.stopNumber)
+              .map((b) => ({ ...b, stopsAway: board.stopNumber - b.stopNumber! }))
+              .sort((a, b) => a.stopsAway - b.stopsAway)[0];
+            if (!bus) return { nextBus: null, liveNote: "no tracked bus heading to this stop right now" };
+            // Along the route, with the same clock as the ride.
+            const route = routes.get(code)!;
+            const t = clock(route, route.directions.find((d) => d.direction === direction)!);
+            const etaMinutes = Math.round(t[board.stopNumber - 1]! - t[board.stopNumber - 1 - bus.stopsAway]!);
+            return { nextBus: { vehicle: bus.vehicle, stopsAway: bus.stopsAway, etaMinutes, ageSeconds: bus.ageSeconds, stale: bus.stale }, liveNote: null };
+          } catch (err) {
+            return { nextBus: null, liveNote: err instanceof RateLimitError ? "live data quota used up" : "live data unavailable" };
+          }
+        };
+        const walkText = (m: number) => (m === 0 ? "0 m walk" : `${m} m walk, ~${Math.max(1, Math.round(m / WALK_M_PER_MIN))} min`);
+        const nextBusText = (b: NextBus) =>
+          `${b.vehicle}, ${stopsAwayText(b.stopsAway)}${b.stopsAway === 0 ? "" : `, about ${Math.max(1, b.etaMinutes)} min`} (${formatAge(b.ageSeconds)})`;
+        const disruptionLines = (code: string, d: ReturnType<typeof disruptionsFor>, prefix = "") => [
+          ...d.notices.map((n) => `   ${prefix}Notice: ${n}`),
+          ...(d.cancelledTrips ? [`   ${prefix}${d.cancelledTrips} cancelled trip(s) on ${code} today; see get_disruptions.`] : []),
+        ];
+        const estimate = "Minutes are estimates from each line's typical trip time in İETT's data; traffic changes them.";
+
+        if (!options.length) {
+          // No direct line: look for one change of bus, at the same stop or one a short walk away.
+          const transfers = findTransferRoutes(network, toEnd(start.end.stops), toEnd(end.end.stops), limit, clock, transferLinks(network));
+          if (!transfers.length) {
+            return info(
+              `${header}: no İETT bus route within ${walk_m} m of each end, even with one change of bus. ` +
+                "Try a larger walk_m, or check find_stops_near at each end; the trip may need metro, Marmaray or a ferry.",
+              { ...ends, total: 0, results: [] },
+            );
+          }
+          const transferResults = await Promise.all(
+            transfers.map(async (t, i) => {
+              const [a, b] = t.legs;
+              const live1 = i < live ? await liveFor(a.line, a.direction, a.board) : { nextBus: null, liveNote: null };
+              return {
+                ...t,
+                legs: [
+                  { ...a, name: nameOf(a.line), disruptions: disruptionsFor(a.line), ...live1 },
+                  { ...b, name: nameOf(b.line), disruptions: disruptionsFor(b.line) },
+                ],
+              };
+            }),
+          );
+          const legLine = (l: Leg & { name: string | null }) => `${l.line}${l.name ? ` (${l.name})` : ""} toward ${l.toward}`;
+          const body = transferResults.map((t, i) => {
+            const [a, b] = t.legs as [Leg & { name: string | null; disruptions: ReturnType<typeof disruptionsFor>; nextBus?: NextBus | null; liveNote?: string | null }, Leg & { name: string | null; disruptions: ReturnType<typeof disruptionsFor> }];
+            const change =
+              t.transferWalkM === 0
+                ? `Change at ${a.alight.name} (stop ${a.alight.code}) to`
+                : `Change: walk ${t.transferWalkM} m (~${Math.max(1, Math.round(t.transferWalkM / WALK_M_PER_MIN))} min) from ${a.alight.name} to ${b.board.name} (stop ${b.board.code}) for`;
+            const parts = [
+              `${i + 1}. ${a.line}, then ${b.line}`,
+              `   Board ${legLine(a)} at ${a.board.name} (stop ${a.board.code}, ${walkText(t.walkStartM)}); ride ${a.stops} stop(s) (about ${a.rideMinutes} min) to ${a.alight.name}.`,
+              `   ${change} ${legLine(b)}; ride ${b.stops} stop(s) (about ${b.rideMinutes} min) to ${b.alight.name} (stop ${b.alight.code}, ${walkText(t.walkEndM)}).`,
+              `   About ${t.walkMinutes + t.rideMinutes} min walking and riding, plus two waits.`,
+            ];
+            if (a.nextBus) parts.push(`   Next ${a.line}: ${nextBusText(a.nextBus)}.`);
+            else if (a.liveNote) parts.push(`   Live (${a.line}): ${a.liveNote}.`);
+            parts.push(...disruptionLines(a.line, a.disruptions, `${a.line}: `), ...disruptionLines(b.line, b.disruptions, `${b.line}: `));
+            return parts.join("\n");
+          });
+          const note =
+            `No direct bus, so these change buses once, at the same stop or within ${TRANSFER_WALK_M} m. Best first by ` +
+            `estimated walking plus riding time, counting each change as ${TRANSFER_PENALTY_MIN} minutes. ${estimate}`;
+          return ok(`${header}: no direct bus; ${transferResults.length} option(s) with one change.\n\n${body.join("\n\n")}\n\n(${note})`, {
+            ...ends,
+            total: transferResults.length,
+            transfers: 1,
+            results: transferResults,
+            note,
+          });
+        }
+
         const results = await Promise.all(
           options.map(async (o: RouteOption, i) => {
-            const lineKey = normalizeLineCode(o.line);
-            const notes = (announcements ?? []).filter((a) => normalizeLineCode(a.line) === lineKey);
-            const disruptions = { notices: notes.filter((a) => a.kind === "notice").map((a) => a.message), cancelledTrips: notes.filter((a) => a.kind === "trip").length };
-            let nextBus: { vehicle: string; stopsAway: number; etaMinutes: number; ageSeconds: number | null; stale: boolean } | null = null;
-            let liveNote: string | null = null;
-            if (i < live) {
-              try {
-                const buses = await client.getLiveBuses(o.line);
-                const arrival = arrivalsAtStop(buses, routes.get(o.line)!, o.board.code, now()).find((a) => a.direction === o.direction);
-                // Measure to this option's boarding point: on a line passing the stop twice, a bus already
-                // past it would otherwise count toward the later pass.
-                const bus = (arrival?.approaching ?? [])
-                  .filter((b) => b.stopNumber != null && b.stopNumber <= o.board.stopNumber)
-                  .map((b) => ({ ...b, stopsAway: o.board.stopNumber - b.stopNumber! }))
-                  .sort((a, b) => a.stopsAway - b.stopsAway)[0];
-                if (bus) {
-                  // Along the route, with the same clock as the ride.
-                  const route = routes.get(o.line)!;
-                  const t = clock(route, route.directions.find((d) => d.direction === o.direction)!);
-                  const etaMinutes = Math.round(t[o.board.stopNumber - 1]! - t[o.board.stopNumber - 1 - bus.stopsAway]!);
-                  nextBus = { vehicle: bus.vehicle, stopsAway: bus.stopsAway, etaMinutes, ageSeconds: bus.ageSeconds, stale: bus.stale };
-                }
-                else liveNote = "no tracked bus heading to this stop right now";
-              } catch (err) {
-                liveNote = err instanceof RateLimitError ? "live data quota used up" : "live data unavailable";
-              }
-            }
-            return { ...o, name: names.get(lineKey) ?? null, nextBus, liveNote, disruptions };
+            const lv = i < live ? await liveFor(o.line, o.direction, o.board) : { nextBus: null, liveNote: null };
+            return { ...o, name: nameOf(o.line), ...lv, disruptions: disruptionsFor(o.line) };
           }),
         );
 
-        const walkText = (m: number) => (m === 0 ? "0 m walk" : `${m} m walk, ~${Math.max(1, Math.round(m / WALK_M_PER_MIN))} min`);
         const fmtStop = (s: RouteOption["board"]) => `${s.name} (stop ${s.code}, ${walkText(s.walkM)})`;
         const body = results.map((r, i) => {
           const total = r.walkMinutes + r.rideMinutes;
@@ -649,19 +709,12 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
             `   Board at ${fmtStop(r.board)}, ride ${r.stops} stop(s) (about ${r.rideMinutes} min), get off at ${fmtStop(r.alight)}.`,
             `   About ${total} min walking and riding, plus the wait.`,
           ];
-          if (r.nextBus) {
-            const eta = r.nextBus.stopsAway === 0 ? "" : `, about ${Math.max(1, r.nextBus.etaMinutes)} min`;
-            parts.push(`   Next bus: ${r.nextBus.vehicle}, ${stopsAwayText(r.nextBus.stopsAway)}${eta} (${formatAge(r.nextBus.ageSeconds)}).`);
-          }
+          if (r.nextBus) parts.push(`   Next bus: ${nextBusText(r.nextBus)}.`);
           else if (r.liveNote) parts.push(`   Live: ${r.liveNote}.`);
-          const d = r.disruptions;
-          if (d.notices.length) parts.push(...d.notices.map((n) => `   Notice: ${n}`));
-          if (d.cancelledTrips) parts.push(`   ${d.cancelledTrips} cancelled trip(s) today; see get_disruptions.`);
+          parts.push(...disruptionLines(r.line, r.disruptions));
           return parts.join("\n");
         });
-        const note =
-          "Direct buses only, best first by estimated walking plus riding time. Minutes are estimates from each " +
-          "line's typical trip time in İETT's data; traffic changes them.";
+        const note = `Direct buses, best first by estimated walking plus riding time. ${estimate}`;
         return ok(`${header}: ${results.length} direct option(s).\n\n${body.join("\n\n")}\n\n(${note})`, {
           ...ends,
           total: results.length,

@@ -165,6 +165,38 @@ for (let i = 0; i < 30; i++) {
 }
 console.log(`Checked ${routeChecks} route options across ${tripsChecked} trips along real lines`);
 
+// 6. One change of bus: pick far-apart stops until some trips need a change, and check each
+// option is a real trip: two different lines, each riding forward, a change within the walking
+// limit, and both ends within walk_m.
+const located = [...new Map(network.flatMap((r) => r.directions.flatMap((d) => d.stops)).filter((s) => s.lat != null).map((s) => [s.code, s])).values()];
+let changeTrips = 0;
+let changeOptions = 0;
+for (let i = 0; i < 60 && changeTrips < 12; i++) {
+  const [a, b] = [located[Math.floor(random() * located.length)]!, located[Math.floor(random() * located.length)]!];
+  if (distanceMeters(a.lat!, a.lon!, b.lat!, b.lon!) < 3000) continue;
+  const walk = 500;
+  const { data } = await callFull("find_route", { from: `${a.lat},${a.lon}`, to: `${b.lat},${b.lon}`, walk_m: walk, live: 0, limit: 5 });
+  if (data.transfers !== 1) continue;
+  changeTrips++;
+  for (const o of data.results) {
+    changeOptions++;
+    const [x, y] = o.legs;
+    if (x.line === y.line) fail(`find_route change: same line ${x.line} twice`);
+    for (const leg of [x, y]) {
+      const d = byLine.get(leg.line)?.directions.find((q) => q.direction === leg.direction);
+      if (!d || d.stops[leg.board.stopNumber - 1]?.code !== leg.board.code || d.stops[leg.alight.stopNumber - 1]?.code !== leg.alight.code)
+        fail(`find_route change ${leg.line}: stops don't match the route`);
+      if (leg.alight.stopNumber <= leg.board.stopNumber) fail(`find_route change ${leg.line}: rides backwards`);
+    }
+    const gap = Math.round(distanceMeters(x.alight.lat, x.alight.lon, y.board.lat, y.board.lon));
+    if (gap > 300 || Math.abs(gap - o.transferWalkM) > 2) fail(`find_route change ${x.line}>${y.line}: change walk ${o.transferWalkM} m, stops ${gap} m apart`);
+    if (o.walkStartM > walk || o.walkEndM > walk) fail(`find_route change ${x.line}>${y.line}: walk over ${walk} m`);
+    if (Math.abs(distanceMeters(b.lat!, b.lon!, y.alight.lat, y.alight.lon) - o.walkEndM) > 2) fail(`find_route change: end walk doesn't match`);
+  }
+  await pause();
+}
+console.log(`Checked ${changeOptions} one-change options across ${changeTrips} trips`);
+
 for (const [kind, items] of notes) console.log(`note: ${kind} (${items.length}): ${items.slice(0, 10).join(", ")}`);
 await mcp.close();
 if (failures.length) {

@@ -5,7 +5,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Geocoder } from "../src/geocode.js";
 import { IettClient, toNetwork, type LineStops } from "../src/iett/client.js";
 import { escapeXml } from "../src/iett/soap.js";
-import { DEFAULT_HOP_KM, distanceClock, findDirectRoutes, MIN_PER_STOP, minutesPerKm, PACE_RANGE, routeKm, WALK_M_PER_MIN, type EndStop, type RideClock } from "../src/route.js";
+import { DEFAULT_HOP_KM, distanceClock, findDirectRoutes, findTransferRoutes, MIN_PER_STOP, minutesPerKm, PACE_RANGE, routeKm, TRANSFER_PENALTY_MIN, transferLinks, WALK_M_PER_MIN, type EndStop, type RideClock } from "../src/route.js";
 import { distanceMeters } from "../src/geo.js";
 import { clusterStops, createServer } from "../src/server.js";
 import { soapResponse } from "./helpers.js";
@@ -139,6 +139,122 @@ describe("findDirectRoutes with real paces", () => {
     const network = [line("LOCAL", { G: [1, 2, 3, 4, 9] }), line("EXPRESS", { G: [5, 9] })];
     const routes = findDirectRoutes(network, ends([1, 0], [5, 400]), ends([9, 0]), 1, perStop((l) => (l.line === "EXPRESS" ? 2 : 3)));
     expect(routes[0]!.line).toBe("EXPRESS");
+  });
+});
+
+describe("findTransferRoutes", () => {
+  it("changes at a shared stop to a second line", () => {
+    const network = [line("A", { G: [1, 2, 3] }), line("B", { G: [3, 4, 5] })];
+    const [r] = findTransferRoutes(network, ends([1, 0]), ends([5, 0]), 5);
+    expect(r!.legs.map((l) => `${l.line}:${l.board.code}>${l.alight.code}`)).toEqual(["A:1>3", "B:3>5"]);
+    expect(r!.transferWalkM).toBe(0);
+    expect(r!.score).toBeCloseTo(4 * MIN_PER_STOP + TRANSFER_PENALTY_MIN, 5);
+  });
+
+  it("changes to a stop a short walk away, like across the road", () => {
+    const network = [line("A", { G: [1, 2, 3] }), line("B", { G: [13, 5] })];
+    const nearby = (c: number) => (c === 3 ? ends([3, 0], [13, 120]) : c === 13 ? ends([13, 0], [3, 120]) : ends([c, 0]));
+    const [r] = findTransferRoutes(network, ends([1, 0]), ends([5, 0]), 5, undefined, nearby);
+    expect(r!.legs.map((l) => `${l.line}:${l.board.code}>${l.alight.code}`)).toEqual(["A:1>3", "B:13>5"]);
+    expect(r!.transferWalkM).toBe(120);
+  });
+
+  it("never changes to the same line, and respects each line's direction", () => {
+    expect(findTransferRoutes([line("A", { G: [1, 3], D: [3, 5] })], ends([1, 0]), ends([5, 0]), 5)).toEqual([]);
+    expect(findTransferRoutes([line("A", { G: [1, 3] }), line("B", { G: [5, 3] })], ends([1, 0]), ends([5, 0]), 5)).toEqual([]);
+  });
+
+  it("finds the cheapest pair, one option per pair of lines", () => {
+    const network = [line("A", { G: [1, 2, 3, 4, 9] }), line("B", { G: [1, 9] }), line("C", { G: [9, 5] }), line("D", { G: [4, 6, 7, 5] })];
+    const routes = findTransferRoutes(network, ends([1, 0]), ends([5, 0]), 10);
+    expect(routes[0]!.legs.map((l) => l.line)).toEqual(["B", "C"]);
+    const pairs = routes.map((r) => r.legs.map((l) => l.line).join(">"));
+    expect(new Set(pairs).size).toBe(pairs.length);
+    expect(pairs).toContain("A>C");
+  });
+
+  it("matches a brute-force search, and every option is a valid trip", () => {
+    const codes = fc.integer({ min: 1, max: 10 });
+    const arb = fc.record({
+      network: fc.array(
+        fc.record({ g: fc.array(codes, { minLength: 2, maxLength: 8 }), d: fc.array(codes, { maxLength: 8 }), pace: fc.double({ min: 0.6, max: 6, noNaN: true }) }),
+        { minLength: 2, maxLength: 5 },
+      ),
+      from: fc.uniqueArray(fc.tuple(codes, fc.integer({ min: 0, max: 600 })), { selector: ([c]) => c, minLength: 1, maxLength: 3 }),
+      to: fc.uniqueArray(fc.tuple(codes, fc.integer({ min: 0, max: 600 })), { selector: ([c]) => c, minLength: 1, maxLength: 3 }),
+      links: fc.uniqueArray(fc.tuple(codes, codes, fc.integer({ min: 1, max: 300 })), { selector: ([a, b]) => `${Math.min(a, b)}-${Math.max(a, b)}`, maxLength: 6 }),
+    });
+    fc.assert(
+      fc.property(arb, ({ network, from, to, links }) => {
+        const lines = network.map((n, i) => line(`L${i}`, n.d.length >= 2 ? { G: n.g, D: n.d } : { G: n.g }));
+        const pace = new Map(lines.map((l, i) => [l.line, network[i]!.pace]));
+        const walk = new Map<string, number>();
+        for (const [a, b, m] of links) if (a !== b) { walk.set(`${a}-${b}`, m); walk.set(`${b}-${a}`, m); }
+        const nearby = (c: number) => [{ code: c, walkM: 0 }, ...[...walk].filter(([k]) => k.startsWith(`${c}-`)).map(([k, m]) => ({ code: Number(k.split("-")[1]), walkM: m }))];
+        const fw = new Map(from);
+        const tw = new Map(to);
+        const w = (m: number) => m / WALK_M_PER_MIN;
+
+        let best = Infinity;
+        for (const l1 of lines)
+          for (const l2 of lines) {
+            if (l1 === l2) continue;
+            for (const d1 of l1.directions)
+              for (const d2 of l2.directions)
+                for (let i = 0; i < d1.stops.length; i++) {
+                  const a = fw.get(d1.stops[i]!.code);
+                  if (a == null) continue;
+                  for (let j = i + 1; j < d1.stops.length; j++)
+                    for (const link of nearby(d1.stops[j]!.code))
+                      for (let k = 0; k < d2.stops.length; k++) {
+                        if (d2.stops[k]!.code !== link.code) continue;
+                        for (let m = k + 1; m < d2.stops.length; m++) {
+                          const b = tw.get(d2.stops[m]!.code);
+                          if (b == null) continue;
+                          best = Math.min(best, w(a) + pace.get(l1.line)! * (j - i) + w(link.walkM) + TRANSFER_PENALTY_MIN + pace.get(l2.line)! * (m - k) + w(b));
+                        }
+                      }
+                }
+          }
+
+        const fast = findTransferRoutes(lines, ends(...from), ends(...to), 100, perStop((l) => pace.get(l.line)!), nearby);
+        if (best === Infinity) {
+          expect(fast).toEqual([]);
+          return;
+        }
+        expect(fast.length).toBeGreaterThan(0);
+        expect(Math.abs(fast[0]!.score - best)).toBeLessThanOrEqual(0.05 + 1e-9);
+        for (const r of fast) {
+          const [x, y] = r.legs;
+          expect(x.line).not.toBe(y.line);
+          expect(x.alight.stopNumber).toBeGreaterThan(x.board.stopNumber);
+          expect(y.alight.stopNumber).toBeGreaterThan(y.board.stopNumber);
+          expect(fw.get(x.board.code)).toBe(r.walkStartM);
+          expect(tw.get(y.alight.code)).toBe(r.walkEndM);
+          expect(nearby(x.alight.code)).toContainEqual({ code: y.board.code, walkM: r.transferWalkM });
+          const cost = w(r.walkStartM) + pace.get(x.line)! * x.stops + w(r.transferWalkM) + TRANSFER_PENALTY_MIN + pace.get(y.line)! * y.stops + w(r.walkEndM);
+          expect(Math.abs(r.score - cost)).toBeLessThanOrEqual(0.05 + 1e-9);
+          expect(r.score).toBeGreaterThanOrEqual(fast[0]!.score);
+        }
+      }),
+    );
+  });
+});
+
+describe("transferLinks", () => {
+  const at = (code: number, lat: number, lon: number) => ({ sequence: 1, code, name: `S${code}`, district: null, lat, lon });
+  const net = (stops: ReturnType<typeof at>[]) => [{ line: "X", directions: [{ direction: "G", from: "a", to: "b", stops }] }];
+
+  it("links stops within 300 m, including east-west neighbours across a grid cell", () => {
+    // 1 and 2 are ~290 m apart east-west at 41°N (more than one 0.003° step of longitude); 3 is ~600 m away.
+    const links = transferLinks(net([at(1, 41.0, 28.9999), at(2, 41.0, 29.00335), at(3, 41.0, 29.0071)]));
+    expect(links(1).map((l) => l.code).sort()).toEqual([1, 2]);
+    expect(links(1).find((l) => l.code === 2)!.walkM).toBeGreaterThan(280);
+    expect(links(3).map((l) => l.code)).toEqual([3]);
+  });
+
+  it("returns just the stop itself for an unknown code", () => {
+    expect(transferLinks(net([at(1, 41, 29)]))(999)).toEqual([{ code: 999, walkM: 0 }]);
   });
 });
 
@@ -320,7 +436,7 @@ describe("find_route", () => {
   it("says when no direct bus exists instead of inventing one", async () => {
     const { data } = await route({ from: "YANYOL", to: "41.2,29.1", live: 0, walk_m: 100 });
     expect(data.total).toBe(0);
-    expect(data.message).toMatch(/no İETT line goes directly.*doesn't plan transfers/);
+    expect(data.message).toMatch(/no İETT bus route within 100 m of each end, even with one change of bus/);
   });
 
   it("still answers when live data fails, saying so", async () => {
@@ -366,6 +482,34 @@ describe("find_route", () => {
   it("rejects bad input without waiting for the route download", async () => {
     const { data } = await route({ from: "Atlantis", to: "BETA" }, cityFetch({ hangNetwork: true }).fetch);
     expect(data.message).toMatch(/^Start: Couldn't find "Atlantis"/);
+  });
+
+  it("offers one change of bus when no line goes directly", async () => {
+    // To FAR BETA (100006): L8 leaves from BETA (100003) itself, L9 from the stop across the road (100004).
+    const fetchImpl = cityFetch({ routes: [["L8", "G", [100003, 100006]], ["L9", "G", [100004, 100006]]] }).fetch;
+    const { r, text, data } = await route({ from: "100001", to: "41.2,29.1", walk_m: 100 }, fetchImpl);
+    expect(r.isError).toBeFalsy();
+    expect(data.transfers).toBe(1);
+    const pairs = data.results.map((o: { legs: { line: string }[] }) => o.legs.map((l) => l.line).join(">"));
+    expect(pairs).toEqual(["L1>L8", "L1>L9"]); // same-stop change beats crossing the road
+    const [first, second] = data.results;
+    expect(first.transferWalkM).toBe(0);
+    expect(second.transferWalkM).toBeGreaterThan(0);
+    expect(first.legs[0]).toMatchObject({ board: { code: 100001 }, alight: { code: 100003 }, nextBus: { vehicle: "T-1", stopsAway: 1 } });
+    expect(text).toContain("no direct bus; 2 option(s) with one change.");
+    expect(text).toContain("Change at BETA (stop 100003) to L8 toward BETA; ride 1 stop(s)");
+    expect(text).toMatch(/Change: walk \d+ m \(~1 min\) from BETA to BETA \(stop 100004\) for L9/);
+    expect(text).toMatch(/About \d+ min walking and riding, plus two waits\./);
+    // The ~23 km hop to FAR BETA is priced by distance at L1's pace (the only known one), not as "1 stop".
+    expect(first.legs[1].rideMinutes).toBeGreaterThan(90);
+    expect(text).toContain("L1: Notice: ORTA DURAGI KAPALIDIR.");
+  });
+
+  it("prefers a direct bus and doesn't plan changes when one exists", async () => {
+    const fetchImpl = cityFetch({ routes: [["L8", "G", [100003, 100006]]] }).fetch;
+    const { data } = await route({ from: "ALFA", to: "BETA", live: 0 }, fetchImpl);
+    expect(data.transfers).toBeUndefined();
+    expect(data.results[0].line).toBe("L1");
   });
 });
 
