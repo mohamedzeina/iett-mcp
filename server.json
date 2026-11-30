@@ -1,0 +1,22 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.mohamedzeina/iett-mcp",
+  "description": "Istanbul İETT buses: stops, lines, timetables, live bus positions and place lookup.",
+  "repository": {
+    "url": "https://github.com/mohamedzeina/iett-mcp",
+    "source": "github",
+    "id": "1477847210"
+  },
+  "version": "0.1.0",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "iett-mcp",
+      "version": "0.1.0",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ],
+  "title": "İETT Istanbul Buses"
+}
