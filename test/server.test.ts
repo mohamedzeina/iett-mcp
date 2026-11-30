@@ -239,4 +239,46 @@ describe("MCP server", () => {
     const text = textOf(await client.callTool({ name: "get_timetable", arguments: { line: "500T" } }));
     expect(text.indexOf("toward 4. LEVENT METRO")).toBeLessThan(text.indexOf("toward TUZLA"));
   });
+
+  // Some clients (Claude Code among them) show the model only structuredContent,
+  // so guidance in the text must also be in the structured data.
+  it.each([
+    ["search_stops", { query: "atlantis" }],
+    ["search_stops", { query: "🚌🚌" }],
+    ["find_stops_near", { latitude: 29.01, longitude: 41.07 }],
+    ["find_stops_near", { latitude: 41.3, longitude: 28.3, radius_m: 100 }],
+    ["get_line_info", { line: "zzz" }],
+    ["get_line_stops", { line: "500" }],
+    ["get_line_stops", { line: "500T" }],
+    ["get_live_buses", { line: "11C" }],
+    ["get_live_buses", { line: "25G", stop_code: 403031 }],
+    ["get_timetable", { line: "11C" }],
+  ])("%s %j puts its guidance in structuredContent.message", async (name, args) => {
+    const { client, close } = await connect(fakeIettFetch().fetch);
+    cleanup = close;
+    const result = await client.callTool({ name, arguments: args });
+    expect((result.structuredContent as { message?: string }).message).toBe(textOf(result));
+  });
+
+  it("puts notes and caveats in structuredContent", async () => {
+    const { client, close } = await connect(fakeIettFetch().fetch);
+    cleanup = close;
+    const stops = await client.callTool({ name: "get_line_stops", arguments: { line: "25G", toward: "Kadıköy" } });
+    expect((stops.structuredContent as { note: string }).note).toBe('No direction ends at "Kadıköy", so both are shown.');
+    const tt = await client.callTool({ name: "get_timetable", arguments: { line: "500T" } });
+    expect((tt.structuredContent as { note: string }).note).toBe("Times are departures from the first stop.");
+  });
+
+  it("flags stale live positions in structuredContent", async () => {
+    const late = createServer(new IettClient({ fetch: fakeIettFetch().fetch, retries: 0 }), { now: () => NOW + 10 * 60_000 });
+    const client = new Client({ name: "t", version: "1" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await Promise.all([late.connect(b), client.connect(a)]);
+    cleanup = () => Promise.all([client.close(), late.close()]);
+    const result = await client.callTool({ name: "get_live_buses", arguments: { line: "25G" } });
+    const buses = (result.structuredContent as { directions: { buses: { stale: boolean }[] }[] }).directions.flatMap((d) => d.buses);
+    expect(buses.length).toBeGreaterThan(0);
+    expect(buses.every((b) => b.stale)).toBe(true);
+    expect(textOf(result)).toContain("may be outdated");
+  });
 });

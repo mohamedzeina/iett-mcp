@@ -7,6 +7,8 @@ export interface PlacedBus extends LiveBus {
   nearestStopName: string | null;
   /** Seconds since the bus last reported its position. */
   ageSeconds: number | null;
+  /** True when the last report is older than STALE_AFTER_SECONDS; the position may be out of date. */
+  stale: boolean;
 }
 
 export interface DirectionBuses {
@@ -28,11 +30,13 @@ function ageSeconds(updatedAt: string | null, now: number): number | null {
 
 function place(bus: LiveBus, dir: LineDirection | undefined, now: number): PlacedBus {
   const index = dir ? dir.stops.findIndex((s) => s.code === bus.nearestStopCode) : -1;
+  const age = ageSeconds(bus.updatedAt, now);
   return {
     ...bus,
     stopNumber: index >= 0 ? index + 1 : null,
     nearestStopName: index >= 0 ? dir!.stops[index]!.name : null,
-    ageSeconds: ageSeconds(bus.updatedAt, now),
+    ageSeconds: age,
+    stale: age != null && age > STALE_AFTER_SECONDS,
   };
 }
 

@@ -25,6 +25,15 @@ function ok(text: string, data: Record<string, unknown>): ToolResult {
   return { content: [{ type: "text", text }], structuredContent: data };
 }
 
+/**
+ * A response that is guidance rather than data (no matches, unknown line,
+ * outside Istanbul...). Some clients, Claude Code among them, show the model
+ * only structuredContent, so the guidance goes there too as `message`.
+ */
+function info(text: string, data: Record<string, unknown>): ToolResult {
+  return ok(text, { ...data, message: text });
+}
+
 /** Turn failures into messages the model can act on, instead of crashing the call. */
 async function safely(run: () => Promise<ToolResult>): Promise<ToolResult> {
   try {
@@ -84,7 +93,7 @@ const DAY_LABELS: Record<DayType, string> = { weekday: "weekdays", saturday: "Sa
 function unknownLine(lines: Line[], input: string): ToolResult {
   const similar = findLines(lines, input, 5).results;
   const hint = similar.length ? ` Similar lines: ${similar.map((l) => l.code).join(", ")}.` : "";
-  return ok(`There is no İETT line with code "${input}".${hint} Use get_line_info to search by route name.`, {
+  return info(`There is no İETT line with code "${input}".${hint} Use get_line_info to search by route name.`, {
     line: input,
     found: false,
   });
@@ -133,7 +142,7 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
     ({ query, district, limit }) =>
       safely(async () => {
         if (!/[\p{L}\p{N}]/u.test(query)) {
-          return ok(`"${query}" has no letters or digits to search for. Use part of a stop name, e.g. "Kadıköy".`, {
+          return info(`"${query}" has no letters or digits to search for. Use part of a stop name, e.g. "Kadıköy".`, {
             total: 0,
             results: [],
           });
@@ -141,7 +150,7 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
         const { total, results } = searchStops(await client.getAllStops(), query, { district, limit });
         if (total === 0) {
           const where = district ? ` in district "${district}"` : "";
-          return ok(
+          return info(
             `No İETT stops match "${query}"${where}. Try a shorter or different spelling, or drop the district filter.`,
             { total, results },
           );
@@ -173,7 +182,7 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
     ({ latitude, longitude, radius_m, limit }) =>
       safely(async () => {
         if (!isInIstanbul(latitude, longitude)) {
-          return ok(
+          return info(
             `(${latitude}, ${longitude}) is outside Istanbul. İETT only serves Istanbul; check the coordinates, ` +
               "and that latitude and longitude aren't swapped (Istanbul is around latitude 41, longitude 29).",
             { total: 0, results: [] },
@@ -184,7 +193,7 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
           limit,
         });
         if (total === 0) {
-          return ok(`No İETT stops within ${radius_m} m. Try a larger radius (up to 2000 m).`, { total, results });
+          return info(`No İETT stops within ${radius_m} m. Try a larger radius (up to 2000 m).`, { total, results });
         }
         // Walking at ~80 m/min; straight-line distance underestimates real routes a little.
         const lines = results.map((s) => `${formatStop(s)} | ${s.distanceM} m (~${Math.max(1, Math.round(s.distanceM / 80))} min walk)`);
@@ -211,7 +220,7 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
       safely(async () => {
         const { exact, total, results } = findLines(await client.getAllLines(), line, limit);
         if (total === 0) {
-          return ok(`No İETT line matches "${line}". Check the code (e.g. '500T') or try a place name from the route.`, {
+          return info(`No İETT line matches "${line}". Check the code (e.g. '500T') or try a place name from the route.`, {
             total,
             results,
           });
@@ -249,7 +258,7 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
 
         const { directions } = await client.getLineStops(match.code);
         if (directions.length === 0) {
-          return ok(`İETT has no stop data for line ${match.code} (${match.name}) right now.`, {
+          return info(`İETT has no stop data for line ${match.code} (${match.name}) right now.`, {
             line: match.code,
             directions,
           });
@@ -265,7 +274,7 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
         }
 
         const text = `Line ${match.code} (${match.name})${note}\n\n${shown.map(formatDirection).join("\n\n")}`;
-        return ok(text, { line: match.code, name: match.name, directions: shown });
+        return ok(text, { line: match.code, name: match.name, directions: shown, ...(note && { note: note.trim().slice(1, -1) }) });
       }),
   );
 
@@ -293,7 +302,7 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
         const [buses, route] = await Promise.all([client.getLiveBuses(match.code), client.getLineStops(match.code)]);
         const title = `Line ${match.code} (${match.name})`;
         if (buses.length === 0) {
-          return ok(
+          return info(
             `${title}: no buses are reporting their position right now. The line may not be running at this hour, ` +
               "or its buses may not be tracked.",
             { line: match.code, buses: [] },
@@ -323,7 +332,7 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
 
         const arrivals = arrivalsAtStop(buses, route, stop_code, t);
         if (arrivals.length === 0) {
-          return ok(
+          return info(
             `Line ${match.code} doesn't stop at stop ${stop_code}. Use get_line_stops to see its route, ` +
               "or search_stops to find the right stop code for this line.",
             { line: match.code, stop: stop_code, arrivals: [] },
@@ -373,7 +382,7 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
         const [{ departures }, route] = await Promise.all([client.getTimetable(match.code), client.getLineStops(match.code)]);
         const title = `Line ${match.code} (${match.name})`;
         if (departures.length === 0) {
-          return ok(`İETT has no timetable for ${title}.`, { line: match.code, directions: [] });
+          return info(`İETT has no timetable for ${title}.`, { line: match.code, directions: [] });
         }
 
         // Label directions by their end stops, falling back to the line name ("A - B": G is A→B).
@@ -414,8 +423,10 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
           return { text: lines.join("\n"), data: { direction: dir, from, to, dayType, ...summary, upcoming } };
         });
 
-        const text = `${title}${note}\n\n${sections.map((x) => x.text).join("\n\n")}\n\n(Times are departures from the first stop.)`;
-        return ok(text, { line: match.code, directions: sections.map((x) => x.data) });
+        const caveat = "Times are departures from the first stop.";
+        const text = `${title}${note}\n\n${sections.map((x) => x.text).join("\n\n")}\n\n(${caveat})`;
+        const notes = [...(note ? [note.trim().slice(1, -1)] : []), caveat];
+        return ok(text, { line: match.code, directions: sections.map((x) => x.data), note: notes.join(" ") });
       }),
   );
 
