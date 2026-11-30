@@ -23,6 +23,11 @@ describe("isInIstanbul", () => {
     expect(isInIstanbul(40.9917, 29.0237)).toBe(true); // Kadıköy
   });
 
+  it("accepts İETT's southernmost stops in Tuzla", () => {
+    expect(isInIstanbul(40.7882589740097, 29.3811899592196)).toBe(true); // stop 212071, Aydınlar Caddesi
+    expect(isInIstanbul(40.7835630348077, 29.4)).toBe(true);
+  });
+
   it("rejects other cities and swapped coordinates", () => {
     expect(isInIstanbul(39.9334, 32.8597)).toBe(false); // Ankara
     expect(isInIstanbul(28.985, 41.0369)).toBe(false); // lat/lon swapped

@@ -9,8 +9,13 @@ export function distanceMeters(lat1: number, lon1: number, lat2: number, lon2: n
   return 2 * EARTH_RADIUS_M * Math.asin(Math.sqrt(a));
 }
 
-/** Rough bounding box of Istanbul province, used to catch swapped or wrong coordinates. */
-export const ISTANBUL_BOUNDS = { minLat: 40.8, maxLat: 41.6, minLon: 27.9, maxLon: 29.95 } as const;
+/**
+ * Bounding box around every İETT stop (lat 40.784–41.478, lon 27.999–29.907
+ * in Nov 2026) plus a few km of margin. Used to catch swapped or wrong
+ * coordinates, so it must never exclude a real stop: some Tuzla stops sit
+ * south of lat 40.8.
+ */
+export const ISTANBUL_BOUNDS = { minLat: 40.75, maxLat: 41.6, minLon: 27.95, maxLon: 29.95 } as const;
 
 export function isInIstanbul(lat: number, lon: number): boolean {
   const b = ISTANBUL_BOUNDS;
