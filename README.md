@@ -69,12 +69,20 @@ AI assistant ──MCP (stdio)──► server.ts ──► search.ts (local, ac
 
 ```bash
 npm run dev        # run the server from source
-npm test           # unit + MCP protocol tests (İETT is faked from fixtures)
-npm run smoke      # live check against the real İETT service
+npm test           # unit, property, MCP protocol and stdio tests (İETT is faked from fixtures)
+npm run smoke      # quick live check against the real İETT service
+npm run audit      # live sweep: every tool against a random sample of real lines
 npm run inspect    # open the MCP Inspector to call tools by hand
 ```
 
-The tests connect a real MCP client to the server over an in-memory transport, so they cover tool registration, input validation and response format, not just helper functions.
+The tests are layered:
+
+- **Unit tests** use small, real İETT responses as fixtures.
+- **Protocol tests** connect a real MCP client to the server, covering tool registration, input validation and response format.
+- **Robustness tests** inject bad conditions: İETT outages and recovery, truncated/HTML/binary responses, 30 concurrent calls on a cold cache, and wrongly typed arguments on every tool.
+- **Stdio tests** launch the real process and check that stdout carries only JSON-RPC and survives garbage input.
+- **Property tests** ([fast-check](https://fast-check.dev)) check rules that must always hold, using generated inputs. `FC_NUM_RUNS=20000 npm test` runs about 240k cases.
+- **`npm run audit`** runs every tool against real lines and checks that the answers are consistent. For example, every bus on a route must count as heading to its final stop.
 
 ## Roadmap
 
