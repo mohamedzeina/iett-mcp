@@ -30,7 +30,7 @@ describe("MCP server", () => {
     const { client, close } = await connect(fakeIettFetch().fetch);
     cleanup = close;
     const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name).sort()).toEqual(["find_stops_near", "get_line_info", "get_line_stops", "get_live_buses", "search_stops"]);
+    expect(tools.map((t) => t.name).sort()).toEqual(["find_stops_near", "get_line_info", "get_line_stops", "get_live_buses", "get_timetable", "search_stops"]);
     expect(tools.every((t) => t.annotations?.readOnlyHint === true)).toBe(true);
   });
 
@@ -180,5 +180,37 @@ describe("MCP server", () => {
     cleanup = close;
     const result = await client.callTool({ name: "find_stops_near", arguments: { latitude: 41.3, longitude: 28.3, radius_m: 100 } });
     expect(textOf(result)).toContain("No İETT stops within 100 m");
+  });
+
+  it("get_timetable shows today's next departures in Istanbul time", async () => {
+    // NOW is Monday 15:55 in Istanbul. 500T has no stop fixture, so directions are labelled from the line name.
+    const { client, close } = await connect(fakeIettFetch().fetch);
+    cleanup = close;
+    const text = textOf(await client.callTool({ name: "get_timetable", arguments: { line: "500T", toward: "levent" } }));
+    expect(text).toContain("From TUZLA ŞİFA MAHALLESİ toward 4. LEVENT METRO, weekdays:");
+    expect(text).toContain("  11 departures, first 04:10, last 22:30.");
+    expect(text).toContain("  Next: 21:10 (in 5h 15m), 21:30 (in 5h 35m), 21:50 (in 5h 55m), 22:10 (in 6h 15m), 22:30 (in 6h 35m)");
+    expect(text).not.toContain("toward TUZLA");
+  });
+
+  it("get_timetable lists a whole day by hour, across midnight", async () => {
+    const { client, close } = await connect(fakeIettFetch().fetch);
+    cleanup = close;
+    const result = await client.callTool({
+      name: "get_timetable",
+      arguments: { line: "500T", day: "sunday", toward: "tuzla", full: true },
+    });
+    const text = textOf(result);
+    expect(text).toContain("From 4. LEVENT METRO toward TUZLA ŞİFA MAHALLESİ, Sundays:");
+    expect(text).toContain("first 05:50, last 00:30.");
+    expect(text).toMatch(/    08: 00 10 20\n    23: 30 45\n    00: 00 15 30/);
+    expect(text).not.toContain("Next:");
+  });
+
+  it("get_timetable explains when İETT has no timetable", async () => {
+    const { client, close } = await connect(fakeIettFetch().fetch);
+    cleanup = close;
+    const result = await client.callTool({ name: "get_timetable", arguments: { line: "11C" } });
+    expect(textOf(result)).toContain("İETT has no timetable for Line 11C");
   });
 });

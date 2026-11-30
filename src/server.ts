@@ -3,6 +3,8 @@ import { z } from "zod";
 import { IettClient, type Line, type LineDirection, type Stop } from "./iett/client.js";
 import { IettError } from "./iett/soap.js";
 import { arrivalsAtStop, placeBuses, STALE_AFTER_SECONDS, type PlacedBus } from "./live.js";
+import { istanbulClock, nextDepartures, summarizeDay } from "./schedule.js";
+import type { DayType } from "./iett/client.js";
 import { findLines, nearbyStops, resolveLine, searchStops } from "./search.js";
 import { isInIstanbul } from "./geo.js";
 import { normalize } from "./text.js";
@@ -64,6 +66,16 @@ function formatBus(b: PlacedBus, totalStops: number): string {
 }
 
 const stopsAwayText = (n: number) => (n === 0 ? "at the stop now" : n === 1 ? "1 stop away" : `${n} stops away`);
+
+function formatWait(minutes: number): string {
+  if (minutes === 0) return "now";
+  if (minutes < 60) return `in ${minutes} min`;
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return m ? `in ${h}h ${m}m` : `in ${h}h`;
+}
+
+const DAY_LABELS: Record<DayType, string> = { weekday: "weekdays", saturday: "Saturdays", sunday: "Sundays" };
 
 /** Response for a line code that doesn't exist, with close matches as hints. */
 function unknownLine(lines: Line[], input: string): ToolResult {
@@ -303,6 +315,78 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
           })
           .join("\n\n");
         return ok(`${title}\n\n${text}`, { line: match.code, stop: stop_code, arrivals });
+      }),
+  );
+
+  server.registerTool(
+    "get_timetable",
+    {
+      title: "Get an İETT line's timetable",
+      description:
+        "Scheduled departures of an Istanbul İETT line from the first stop of each direction. By default shows " +
+        "today's next departures (Istanbul time) plus the first and last bus; pass 'day' for another day type and " +
+        "'full' for every departure. Times are at the starting stop, not at stops along the way: to see whether a " +
+        "bus is close to a stop, use get_live_buses. Public holidays may run a different schedule.",
+      inputSchema: {
+        line: z.string().trim().min(1).describe("Line code, e.g. '500T'"),
+        day: z.enum(["today", "weekday", "saturday", "sunday"]).default("today").describe("Which schedule to show"),
+        toward: z.string().trim().min(2).optional().describe("Only the direction heading to this place, e.g. 'Levent'"),
+        full: z.boolean().default(false).describe("List every departure, grouped by hour"),
+        count: z.number().int().min(1).max(20).default(5).describe("How many upcoming departures to show for today"),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    ({ line, day, toward, full, count }) =>
+      safely(async () => {
+        const lines = await client.getAllLines();
+        const match = resolveLine(lines, line);
+        if (!match) return unknownLine(lines, line);
+
+        const [{ departures }, route] = await Promise.all([client.getTimetable(match.code), client.getLineStops(match.code)]);
+        const title = `Line ${match.code} (${match.name})`;
+        if (departures.length === 0) {
+          return ok(`İETT has no timetable for ${title}.`, { line: match.code, directions: [] });
+        }
+
+        // Label directions by their end stops, falling back to the line name ("A - B": G is A→B).
+        const [nameFrom, nameTo] = match.name.split(" - ").map((x) => x.trim());
+        const label = (dir: string) => {
+          const d = route.directions.find((r) => r.direction === dir);
+          if (d) return { from: d.from, to: d.to };
+          return dir === "D" ? { from: nameTo ?? "?", to: nameFrom ?? "?" } : { from: nameFrom ?? "?", to: nameTo ?? "?" };
+        };
+
+        let dirs = [...new Set(departures.map((d) => d.direction))].sort();
+        let note = "";
+        if (toward) {
+          const target = normalize(toward);
+          const filtered = dirs.filter((d) => normalize(label(d).to).includes(target));
+          if (filtered.length) dirs = filtered;
+          else note = `\n(No direction ends at "${toward}", so both are shown.)`;
+        }
+
+        const clock = istanbulClock(now());
+        const dayType: DayType = day === "today" ? clock.dayType : day;
+        const sections = dirs.map((dir) => {
+          const { from, to } = label(dir);
+          const summary = summarizeDay(departures, dir, dayType);
+          const upcoming = day === "today" ? nextDepartures(departures, dir, clock, count) : [];
+          const lines = [`From ${from} toward ${to}, ${DAY_LABELS[dayType]}:`];
+          if (summary.count === 0) lines.push("  No departures scheduled.");
+          else lines.push(`  ${summary.count} departures, first ${summary.first}, last ${summary.last}.`);
+          if (day === "today" && summary.count > 0) {
+            lines.push(
+              upcoming.length
+                ? `  Next: ${upcoming.map((u) => `${u.time} (${formatWait(u.minutesUntil)})`).join(", ")}`
+                : "  No more departures today.",
+            );
+          }
+          if (full) lines.push(...summary.byHour.map((h) => `    ${h}`));
+          return { text: lines.join("\n"), data: { direction: dir, from, to, dayType, ...summary, upcoming } };
+        });
+
+        const text = `${title}${note}\n\n${sections.map((x) => x.text).join("\n\n")}\n\n(Times are departures from the first stop.)`;
+        return ok(text, { line: match.code, directions: sections.map((x) => x.data) });
       }),
   );
 
