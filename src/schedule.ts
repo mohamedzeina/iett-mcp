@@ -73,8 +73,10 @@ export interface UpcomingDeparture {
 }
 
 /**
- * The next `count` departures in one direction after `clock`, including the
- * after-midnight tail of the previous day's service.
+ * The next `count` departures in one direction within the next 24 hours,
+ * including the after-midnight tail of the previous day's service. Today's own
+ * after-midnight departures can be more than 24h away (that's tomorrow night),
+ * and would duplicate the previous day's tail, so they're left out.
  */
 export function nextDepartures(
   deps: Departure[],
@@ -90,6 +92,7 @@ export function nextDepartures(
     .map((t) => ({ t, until: t - DAY - clock.minutes }));
 
   return [...lateTail, ...today]
+    .filter((d) => d.until < DAY)
     .sort((a, b) => a.until - b.until)
     .slice(0, count)
     .map(({ t, until }) => ({ time: formatMinutes(t), minutesUntil: until }));

@@ -82,6 +82,18 @@ describe("nextDepartures", () => {
     ]);
   });
 
+  it("only looks 24 hours ahead, so a bus isn't listed twice", () => {
+    const deps = [
+      { direction: "G", dayType: "weekday" as const, time: "12:01" },
+      { direction: "G", dayType: "weekday" as const, time: "00:00" },
+    ];
+    // At 00:00, yesterday's 00:00 is leaving now; today's 00:00 is tomorrow night.
+    expect(nextDepartures(deps, "G", at("weekday", "weekday", "00:00"), 5)).toEqual([
+      { time: "00:00", minutesUntil: 0 },
+      { time: "12:01", minutesUntil: 721 },
+    ]);
+  });
+
   it("returns nothing after the last departure of the night", () => {
     // G has no after-midnight service, so nothing more until tomorrow's first bus.
     expect(nextDepartures(departures, "G", at("weekday", "weekday", "23:00"), 3)).toEqual([]);
