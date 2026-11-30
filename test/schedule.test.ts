@@ -1,0 +1,90 @@
+import { describe, expect, it } from "vitest";
+import { toTimetable, type RawDeparture } from "../src/iett/client.js";
+import { istanbulClock, nextDepartures, serviceDay, summarizeDay, type IstanbulClock } from "../src/schedule.js";
+import { rawTimetable500T } from "./helpers.js";
+
+const { departures } = toTimetable("500T", rawTimetable500T as RawDeparture[]);
+const at = (dayType: IstanbulClock["dayType"], previousDayType: IstanbulClock["dayType"], hhmm: string): IstanbulClock => ({
+  dayType,
+  previousDayType,
+  minutes: Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3)),
+});
+
+describe("istanbulClock", () => {
+  it("uses Istanbul time (UTC+3) for the day type and minutes", () => {
+    // Monday 30 Nov 2026, 22:30 UTC = Tuesday 01:30 in Istanbul.
+    expect(istanbulClock(Date.parse("2026-11-30T22:30:00Z"))).toEqual({
+      dayType: "weekday",
+      previousDayType: "weekday",
+      minutes: 90,
+    });
+  });
+
+  it("maps Saturday and Sunday, and the day before Monday", () => {
+    expect(istanbulClock(Date.parse("2026-12-05T09:00:00+03:00")).dayType).toBe("saturday");
+    expect(istanbulClock(Date.parse("2026-12-06T09:00:00+03:00")).dayType).toBe("sunday");
+    expect(istanbulClock(Date.parse("2026-12-07T09:00:00+03:00")).previousDayType).toBe("sunday");
+  });
+});
+
+describe("serviceDay", () => {
+  it("keeps after-midnight departures at the end of the service day", () => {
+    expect(serviceDay(["05:40", "23:45", "00:00", "00:20"])).toEqual([340, 1425, 1440, 1460]);
+  });
+
+  it("leaves a night line that starts after midnight alone", () => {
+    expect(serviceDay(["00:30", "01:20", "05:20"])).toEqual([30, 80, 320]);
+  });
+
+  it("handles lines with a long midday break", () => {
+    // Morning and evening only: the midday gap is longer than the overnight one.
+    expect(serviceDay(["06:30", "07:00", "17:30", "18:00", "23:50", "00:15"])).toEqual([390, 420, 1050, 1080, 1430, 1455]);
+  });
+
+  it("sorts small out-of-order entries without treating them as midnight", () => {
+    expect(serviceDay(["07:00", "07:30", "07:15", "08:00"])).toEqual([420, 435, 450, 480]);
+  });
+
+  it("handles empty and single-departure days", () => {
+    expect(serviceDay([])).toEqual([]);
+    expect(serviceDay(["12:00"])).toEqual([720]);
+  });
+});
+
+describe("nextDepartures", () => {
+  it("returns the next departures with minutes to wait", () => {
+    expect(nextDepartures(departures, "G", at("weekday", "weekday", "08:05"), 3)).toEqual([
+      { time: "08:10", minutesUntil: 5 },
+      { time: "08:20", minutesUntil: 15 },
+      { time: "21:50", minutesUntil: 825 },
+    ]);
+  });
+
+  it("continues past midnight within the same service day", () => {
+    expect(nextDepartures(departures, "D", at("weekday", "weekday", "23:50"), 2)).toEqual([
+      { time: "00:00", minutesUntil: 10 },
+      { time: "00:20", minutesUntil: 30 },
+    ]);
+  });
+
+  it("after midnight, uses the previous day's late departures first", () => {
+    // 00:05 on a Saturday: Friday's (weekday) 00:20 still runs, then Saturday's first bus.
+    expect(nextDepartures(departures, "D", at("saturday", "weekday", "00:05"), 2)).toEqual([
+      { time: "00:20", minutesUntil: 15 },
+      { time: "05:50", minutesUntil: 345 },
+    ]);
+  });
+
+  it("returns nothing after the last departure of the night", () => {
+    // G has no after-midnight service, so nothing more until tomorrow's first bus.
+    expect(nextDepartures(departures, "G", at("weekday", "weekday", "23:00"), 3)).toEqual([]);
+  });
+});
+
+describe("summarizeDay", () => {
+  it("gives first and last departure in service order, grouped by hour", () => {
+    const s = summarizeDay(departures, "D", "weekday");
+    expect(s).toMatchObject({ count: 10, first: "05:40", last: "00:20" });
+    expect(s.byHour).toEqual(["05: 40 50", "06: 00", "08: 00 08 16 24", "23: 45", "00: 00 20"]);
+  });
+});
