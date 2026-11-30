@@ -1,0 +1,28 @@
+{
+  "name": "iett-mcp",
+  "version": "0.1.0",
+  "description": "MCP server for Istanbul public transport (İETT): search bus stops and lines from Claude, Cursor, or any MCP client.",
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "istanbul",
+    "iett",
+    "transit"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=18.18"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.43",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^3.2.7"
+  }
+}
