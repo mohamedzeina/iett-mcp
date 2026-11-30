@@ -176,12 +176,16 @@ for (let i = 0; i < 60 && changeTrips < 12; i++) {
   if (distanceMeters(a.lat!, a.lon!, b.lat!, b.lon!) < 3000) continue;
   const walk = 500;
   const { data } = await callFull("find_route", { from: `${a.lat},${a.lon}`, to: `${b.lat},${b.lon}`, walk_m: walk, live: 0, limit: 5 });
-  if (data.transfers !== 1) continue;
+  if (!data.withChange) continue;
   changeTrips++;
   for (const o of data.results) {
+    if (o.changes !== 1) continue;
     changeOptions++;
     const [x, y] = o.legs;
     if (x.line === y.line) fail(`find_route change: same line ${x.line} twice`);
+    if (o.sameStop !== (x.alight.code === y.board.code)) fail(`find_route change ${x.line}>${y.line}: sameStop is wrong`);
+    const walkOnly = distanceMeters(a.lat!, a.lon!, b.lat!, b.lon!) / 80;
+    if (o.score >= walkOnly) fail(`find_route change ${x.line}>${y.line}: slower than walking`);
     for (const leg of [x, y]) {
       const d = byLine.get(leg.line)?.directions.find((q) => q.direction === leg.direction);
       if (!d || d.stops[leg.board.stopNumber - 1]?.code !== leg.board.code || d.stops[leg.alight.stopNumber - 1]?.code !== leg.alight.code)

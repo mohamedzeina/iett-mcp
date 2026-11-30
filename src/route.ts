@@ -166,11 +166,23 @@ export function findDirectRoutes(
 
 // ─── One change of bus ──────────────────────────────────────────────────────
 
-/** Added to a route's ranking per change of bus: the extra wait and hassle. Not shown as time. */
-export const TRANSFER_PENALTY_MIN = 5;
+/**
+ * Added to a route's ranking per change of bus, for the wait for the second bus
+ * and the hassle. İETT lines typically run every 10-20 minutes. Not shown as time.
+ */
+export const TRANSFER_PENALTY_MIN = 8;
+/** A leg must ride at least this many stops or this far; anything shorter is a walk, not a bus. */
+export const MIN_LEG_STOPS = 2;
+export const MIN_LEG_KM = 0.6;
+/** Best entries kept per stop, each on a different line, for varied alternatives. */
+const KEEP_PER_STOP = 4;
+/** Options with the same stops whose scores are this close are merged into "line A or B". */
+const MERGE_WITHIN_MIN = 3;
 
 export interface Leg {
   line: string;
+  /** Other lines that ride the same stops about as fast ("125 or 500A"). */
+  orLines: string[];
   direction: string;
   toward: string;
   board: LineStop & { stopNumber: number };
@@ -184,8 +196,10 @@ export interface TransferOption {
   /** Walk from the start to the first bus, and from the last bus to the destination. */
   walkStartM: number;
   walkEndM: number;
-  /** Walk between the two buses: 0 when both use the same stop. */
+  /** Walk between the two buses; see sameStop for whether they share a stop. */
   transferWalkM: number;
+  /** Both buses use the same stop (rather than one a short walk away). */
+  sameStop: boolean;
   rideMinutes: number;
   walkMinutes: number;
   /** Ranking estimate in minutes: walking, riding and TRANSFER_PENALTY_MIN. Waits aren't included. */
@@ -207,8 +221,8 @@ interface Reach {
   outerWalkM: number;
 }
 
-/** Keep the best two entries per stop on different lines, so a change can avoid "change to the same line". */
-function keepBestTwo(map: Map<number, Reach[]>, code: number, r: Reach) {
+/** Keep the best few entries per stop, on different lines, so a change never has to reuse its first line. */
+function keepBest(map: Map<number, Reach[]>, code: number, r: Reach) {
   const list = map.get(code);
   if (!list) return void map.set(code, [r]);
   const same = list.findIndex((x) => x.line.line === r.line.line);
@@ -216,17 +230,24 @@ function keepBestTwo(map: Map<number, Reach[]>, code: number, r: Reach) {
     if (r.cost < list[same]!.cost) list[same] = r;
   } else list.push(r);
   list.sort((a, b) => a.cost - b.cost);
-  if (list.length > 2) list.length = 2;
+  if (list.length > KEEP_PER_STOP) list.length = KEEP_PER_STOP;
 }
+
+/** Whether riding from index a to index b (a < b) is long enough to count as a bus leg. */
+const longEnough = (km: number[], a: number, b: number) => b - a >= MIN_LEG_STOPS || km[b]! - km[a]! >= MIN_LEG_KM;
 
 /**
  * Routes with exactly one change of bus. The first leg rides from a stop near
  * the start to some stop s; the second leaves from s, or from a stop within
  * walking distance of s (`nearby`), and rides to a stop near the end, on a
- * different line. For every stop the network can reach, both halves keep their
- * best two lines, found in one forward and one backward pass per line
- * direction; then each stop is joined with its nearby stops. At most one
- * option per pair of lines, best first.
+ * different line. Each leg rides at least MIN_LEG_STOPS stops or MIN_LEG_KM.
+ *
+ * One forward pass per line direction finds, for every stop, the cheapest first
+ * leg ending there; one backward pass finds the cheapest second leg starting
+ * there. Both keep the best few lines per stop. Then each stop is joined with
+ * its nearby stops. The cheapest option overall is exact: if its first leg
+ * weren't kept at s, a kept one on another line would be no worse. Options
+ * riding identical stops are merged into one ("A or B"), best first.
  */
 export function findTransferRoutes(
   network: LineStops[],
@@ -245,40 +266,70 @@ export function findTransferRoutes(
     for (const dir of line.directions) {
       const stops = dir.stops;
       const t = clock(line, dir);
-      // Forward: cheapest boarding before j, as in findDirectRoutes.
-      let boardIndex = -1;
-      let boardKey = Infinity;
-      for (let j = 0; j < stops.length; j++) {
-        if (boardIndex >= 0 && boardIndex < j) {
-          const outerWalkM = fromWalk.get(stops[boardIndex]!.code)!;
-          const cost = walkMin(outerWalkM) + t[j]! - t[boardIndex]!;
-          keepBestTwo(arrive, stops[j]!.code, { cost, line, dir, t, endIndex: boardIndex, index: j, outerWalkM });
+      const km = routeKm(dir);
+      const boardKeyAt = (i: number) => {
+        const w = fromWalk.get(stops[i]!.code);
+        return w == null ? Infinity : walkMin(w) - t[i]!;
+      };
+      const alightKeyAt = (k: number) => {
+        const w = toWalk.get(stops[k]!.code);
+        return w == null ? Infinity : walkMin(w) + t[k]!;
+      };
+
+      // Forward. Boards two or more stops back are always long enough, so keep their running
+      // best (lagging one stop); the stop just before j counts only if that hop is long.
+      let lagIndex = -1;
+      let lagKey = Infinity;
+      for (let j = 1; j < stops.length; j++) {
+        if (j >= 2 && boardKeyAt(j - 2) < lagKey) {
+          lagKey = boardKeyAt(j - 2);
+          lagIndex = j - 2;
         }
-        const w = fromWalk.get(stops[j]!.code);
-        if (w != null && walkMin(w) - t[j]! < boardKey) {
-          boardKey = walkMin(w) - t[j]!;
-          boardIndex = j;
+        let i = lagIndex;
+        let key = lagKey;
+        if (longEnough(km, j - 1, j) && boardKeyAt(j - 1) < key) {
+          key = boardKeyAt(j - 1);
+          i = j - 1;
         }
+        if (i < 0 || key === Infinity) continue;
+        const outerWalkM = fromWalk.get(stops[i]!.code)!;
+        keepBest(arrive, stops[j]!.code, { cost: walkMin(outerWalkM) + t[j]! - t[i]!, line, dir, t, endIndex: i, index: j, outerWalkM });
       }
-      // Backward: cheapest place to get off after i, measured as walk(k) + t[k].
-      let alightIndex = -1;
-      let alightKey = Infinity;
-      for (let i = stops.length - 1; i >= 0; i--) {
-        if (alightIndex > i) {
-          const outerWalkM = toWalk.get(stops[alightIndex]!.code)!;
-          const cost = walkMin(outerWalkM) + t[alightIndex]! - t[i]!;
-          keepBestTwo(depart, stops[i]!.code, { cost, line, dir, t, endIndex: alightIndex, index: i, outerWalkM });
+
+      // Backward, mirrored: places to get off two or more stops ahead, plus the next one if far.
+      lagIndex = -1;
+      lagKey = Infinity;
+      for (let i = stops.length - 2; i >= 0; i--) {
+        if (i + 2 < stops.length && alightKeyAt(i + 2) < lagKey) {
+          lagKey = alightKeyAt(i + 2);
+          lagIndex = i + 2;
         }
-        const w = toWalk.get(stops[i]!.code);
-        if (w != null && walkMin(w) + t[i]! < alightKey) {
-          alightKey = walkMin(w) + t[i]!;
-          alightIndex = i;
+        let k = lagIndex;
+        let key = lagKey;
+        if (longEnough(km, i, i + 1) && alightKeyAt(i + 1) < key) {
+          key = alightKeyAt(i + 1);
+          k = i + 1;
         }
+        if (k < 0 || key === Infinity) continue;
+        const outerWalkM = toWalk.get(stops[k]!.code)!;
+        keepBest(depart, stops[i]!.code, { cost: walkMin(outerWalkM) + t[k]! - t[i]!, line, dir, t, endIndex: k, index: i, outerWalkM });
       }
     }
   }
 
-  const best = new Map<string, { score: number; option: TransferOption }>();
+  const leg = (r: Reach, boardAt: number, alightAt: number): Leg => ({
+    line: r.line.line,
+    orLines: [],
+    direction: r.dir.direction,
+    toward: r.dir.to,
+    board: { ...r.dir.stops[boardAt]!, stopNumber: boardAt + 1 },
+    alight: { ...r.dir.stops[alightAt]!, stopNumber: alightAt + 1 },
+    stops: alightAt - boardAt,
+    rideMinutes: Math.max(1, Math.round(r.t[alightAt]! - r.t[boardAt]!)),
+  });
+
+  // Best option per pair of lines.
+  const best = new Map<string, { raw: number; option: TransferOption }>();
   for (const [code, firsts] of arrive) {
     for (const link of nearby(code)) {
       const seconds = depart.get(link.code);
@@ -286,41 +337,47 @@ export function findTransferRoutes(
       for (const f of firsts) {
         for (const g of seconds) {
           if (f.line.line === g.line.line) continue;
-          const score = f.cost + walkMin(link.walkM) + TRANSFER_PENALTY_MIN + g.cost;
+          const raw = f.cost + walkMin(link.walkM) + TRANSFER_PENALTY_MIN + g.cost;
           const key = `${f.line.line}\u0000${g.line.line}`;
           const current = best.get(key);
-          if (current && current.score <= score) continue;
-          const leg = (r: Reach, boardAt: number, alightAt: number): Leg => ({
-            line: r.line.line,
-            direction: r.dir.direction,
-            toward: r.dir.to,
-            board: { ...r.dir.stops[boardAt]!, stopNumber: boardAt + 1 },
-            alight: { ...r.dir.stops[alightAt]!, stopNumber: alightAt + 1 },
-            stops: alightAt - boardAt,
-            rideMinutes: Math.max(1, Math.round(r.t[alightAt]! - r.t[boardAt]!)),
-          });
+          if (current && current.raw <= raw) continue;
           const legs: [Leg, Leg] = [leg(f, f.endIndex, f.index), leg(g, g.index, g.endIndex)];
-          const walkAll = f.outerWalkM + link.walkM + g.outerWalkM;
           best.set(key, {
-            score,
+            raw,
             option: {
               legs,
               walkStartM: f.outerWalkM,
               walkEndM: g.outerWalkM,
               transferWalkM: link.walkM,
+              sameStop: code === link.code,
               rideMinutes: legs[0].rideMinutes + legs[1].rideMinutes,
-              walkMinutes: Math.round(walkMin(walkAll)),
-              score: Math.round(score * 10) / 10,
+              walkMinutes: Math.round(walkMin(f.outerWalkM + link.walkM + g.outerWalkM)),
+              score: Math.round(raw * 10) / 10,
             },
           });
         }
       }
     }
   }
-  return [...best.values()]
-    .sort((a, b) => a.score - b.score || a.option.legs[0].line.localeCompare(b.option.legs[0].line))
-    .slice(0, limit)
-    .map((x) => x.option);
+
+  // Merge options that ride the very same stops ("125 or 500A, then 129T").
+  const sorted = [...best.values()].sort((a, b) => a.raw - b.raw || a.option.legs[0].line.localeCompare(b.option.legs[0].line));
+  const groups = new Map<string, { raw: number; option: TransferOption }>();
+  const out: TransferOption[] = [];
+  for (const { raw, option } of sorted) {
+    const [x, y] = option.legs;
+    const key = [x.board.code, x.alight.code, y.board.code, y.alight.code].join("/");
+    const head = groups.get(key);
+    if (head && raw - head.raw <= MERGE_WITHIN_MIN) {
+      const [hx, hy] = head.option.legs;
+      if (x.line !== hx.line && !hx.orLines.includes(x.line)) hx.orLines.push(x.line);
+      if (y.line !== hy.line && !hy.orLines.includes(y.line)) hy.orLines.push(y.line);
+      continue;
+    }
+    if (!head) groups.set(key, { raw, option });
+    out.push(option);
+  }
+  return out.slice(0, limit);
 }
 
 /** Furthest walk between two buses when changing, in meters (e.g. crossing the road). */

@@ -149,10 +149,11 @@ describe("findTransferRoutes", () => {
     expect(r!.legs.map((l) => `${l.line}:${l.board.code}>${l.alight.code}`)).toEqual(["A:1>3", "B:3>5"]);
     expect(r!.transferWalkM).toBe(0);
     expect(r!.score).toBeCloseTo(4 * MIN_PER_STOP + TRANSFER_PENALTY_MIN, 5);
+    expect(r!.sameStop).toBe(true);
   });
 
   it("changes to a stop a short walk away, like across the road", () => {
-    const network = [line("A", { G: [1, 2, 3] }), line("B", { G: [13, 5] })];
+    const network = [line("A", { G: [1, 2, 3] }), line("B", { G: [13, 14, 5] })];
     const nearby = (c: number) => (c === 3 ? ends([3, 0], [13, 120]) : c === 13 ? ends([13, 0], [3, 120]) : ends([c, 0]));
     const [r] = findTransferRoutes(network, ends([1, 0]), ends([5, 0]), 5, undefined, nearby);
     expect(r!.legs.map((l) => `${l.line}:${l.board.code}>${l.alight.code}`)).toEqual(["A:1>3", "B:13>5"]);
@@ -165,12 +166,31 @@ describe("findTransferRoutes", () => {
   });
 
   it("finds the cheapest pair, one option per pair of lines", () => {
-    const network = [line("A", { G: [1, 2, 3, 4, 9] }), line("B", { G: [1, 9] }), line("C", { G: [9, 5] }), line("D", { G: [4, 6, 7, 5] })];
+    const network = [line("A", { G: [1, 2, 3, 4, 9] }), line("B", { G: [1, 8, 9] }), line("C", { G: [9, 7, 5] }), line("D", { G: [4, 6, 7, 5] })];
     const routes = findTransferRoutes(network, ends([1, 0]), ends([5, 0]), 10);
     expect(routes[0]!.legs.map((l) => l.line)).toEqual(["B", "C"]);
     const pairs = routes.map((r) => r.legs.map((l) => l.line).join(">"));
     expect(new Set(pairs).size).toBe(pairs.length);
-    expect(pairs).toContain("A>C");
+    // A also rides 1 -> 9 for C, only 3 minutes slower than B: merged as "B (or A), then C".
+    expect(routes[0]!.legs[0].orLines).toEqual(["A"]);
+    expect(pairs).toContain("A>D");
+  });
+
+  it("never rides a bus for a hop that's shorter than a walk", () => {
+    // B would ride 3 -> 4 (1 stop, 0.45 km without coordinates): too short to be worth a bus.
+    expect(findTransferRoutes([line("A", { G: [1, 2, 3] }), line("B", { G: [3, 4] })], ends([1, 0]), ends([4, 0]), 5)).toEqual([]);
+    // A single far hop does count: 3 -> 4 is about 1 km.
+    const at = (code: number, lat: number) => ({ sequence: code, code, name: `S${code}`, district: null, lat, lon: 29 });
+    const far = { line: "B", directions: [{ direction: "G", from: "S3", to: "S4", stops: [at(3, 41), at(4, 41.009)] }] };
+    const routes = findTransferRoutes([line("A", { G: [1, 2, 3] }), far], ends([1, 0]), ends([4, 0]), 5);
+    expect(routes.map((r) => r.legs.map((l) => `${l.line}:${l.stops}`).join(">"))).toEqual(["A:2>B:1"]);
+  });
+
+  it("merges lines that ride the same stops into one option", () => {
+    const network = [line("125", { G: [1, 2, 3] }), line("500A", { G: [1, 2, 3] }), line("129T", { G: [3, 4, 5] })];
+    const routes = findTransferRoutes(network, ends([1, 0]), ends([5, 0]), 5);
+    expect(routes).toHaveLength(1);
+    expect(routes[0]!.legs[0]).toMatchObject({ line: "125", orLines: ["500A"] });
   });
 
   it("matches a brute-force search, and every option is a valid trip", () => {
@@ -204,11 +224,11 @@ describe("findTransferRoutes", () => {
                 for (let i = 0; i < d1.stops.length; i++) {
                   const a = fw.get(d1.stops[i]!.code);
                   if (a == null) continue;
-                  for (let j = i + 1; j < d1.stops.length; j++)
+                  for (let j = i + 2; j < d1.stops.length; j++)
                     for (const link of nearby(d1.stops[j]!.code))
                       for (let k = 0; k < d2.stops.length; k++) {
                         if (d2.stops[k]!.code !== link.code) continue;
-                        for (let m = k + 1; m < d2.stops.length; m++) {
+                        for (let m = k + 2; m < d2.stops.length; m++) {
                           const b = tw.get(d2.stops[m]!.code);
                           if (b == null) continue;
                           best = Math.min(best, w(a) + pace.get(l1.line)! * (j - i) + w(link.walkM) + TRANSFER_PENALTY_MIN + pace.get(l2.line)! * (m - k) + w(b));
@@ -227,8 +247,11 @@ describe("findTransferRoutes", () => {
         for (const r of fast) {
           const [x, y] = r.legs;
           expect(x.line).not.toBe(y.line);
-          expect(x.alight.stopNumber).toBeGreaterThan(x.board.stopNumber);
-          expect(y.alight.stopNumber).toBeGreaterThan(y.board.stopNumber);
+          // Without coordinates each stop is 0.45 km, so a leg needs at least 2 stops.
+          expect(x.stops).toBeGreaterThanOrEqual(2);
+          expect(y.stops).toBeGreaterThanOrEqual(2);
+          expect(x.orLines).not.toContain(x.line);
+          expect(y.orLines).not.toContain(y.line);
           expect(fw.get(x.board.code)).toBe(r.walkStartM);
           expect(tw.get(y.alight.code)).toBe(r.walkEndM);
           expect(nearby(x.alight.code)).toContainEqual({ code: y.board.code, walkM: r.transferWalkM });
@@ -315,13 +338,15 @@ interface CityOptions {
   bus?: { line: string; stop: number };
   /** Never answer the all-routes download. */
   hangNetwork?: boolean;
+  /** Extra stops (code, name, lat, lon), e.g. far away for a detour. */
+  extraStops?: (readonly [number, string, number, number])[];
 }
 
 function cityFetch(opts: CityOptions = {}) {
   const calls: string[] = [];
   // Packed within ~60 m of (40.9985, 29.0), which is ~170 m south of ALFA.
   const filler = Array.from({ length: opts.filler ?? 0 }, (_, i) => [200000 + i, `DOLGU ${i}`, 40.9985 + (i % 10) * 0.00005, 29.0 + Math.floor(i / 10) * 0.00005] as const);
-  const allStops = [...CITY_STOPS, ...filler];
+  const allStops = [...CITY_STOPS, ...filler, ...(opts.extraStops ?? [])];
   const allRoutes = [...CITY_ROUTES, ...(opts.routes ?? [])];
   const at = (code: number) => allStops.find((s) => s[0] === code)!;
   const fn = (async (_url: string | URL | Request, init?: RequestInit) => {
@@ -489,7 +514,8 @@ describe("find_route", () => {
     const fetchImpl = cityFetch({ routes: [["L8", "G", [100003, 100006]], ["L9", "G", [100004, 100006]]] }).fetch;
     const { r, text, data } = await route({ from: "100001", to: "41.2,29.1", walk_m: 100 }, fetchImpl);
     expect(r.isError).toBeFalsy();
-    expect(data.transfers).toBe(1);
+    expect(data).toMatchObject({ direct: 0, withChange: 2 });
+    expect(data.results.every((o: { changes: number }) => o.changes === 1)).toBe(true);
     const pairs = data.results.map((o: { legs: { line: string }[] }) => o.legs.map((l) => l.line).join(">"));
     expect(pairs).toEqual(["L1>L8", "L1>L9"]); // same-stop change beats crossing the road
     const [first, second] = data.results;
@@ -508,8 +534,40 @@ describe("find_route", () => {
   it("prefers a direct bus and doesn't plan changes when one exists", async () => {
     const fetchImpl = cityFetch({ routes: [["L8", "G", [100003, 100006]]] }).fetch;
     const { data } = await route({ from: "ALFA", to: "BETA", live: 0 }, fetchImpl);
-    expect(data.transfers).toBeUndefined();
-    expect(data.results[0].line).toBe("L1");
+    expect(data).toMatchObject({ direct: 1, withChange: 0 });
+    expect(data.results[0]).toMatchObject({ changes: 0, line: "L1" });
+  });
+
+  // A stop ~45 km away, for lines that make huge detours.
+  const DETOUR = [100099, "UZAK", 41.35, 28.7] as const;
+
+  it("shows a much faster one-change route next to a slow direct bus", async () => {
+    // SLOW goes ALFA -> KUZEY -> FAR BETA (~42 km, ~200 min): slower than changing, faster than
+    // walking the ~25 km. L1 + L8 via BETA is ~24 km.
+    const fetchImpl = cityFetch({
+      extraStops: [[100098, "KUZEY", 41.25, 28.95]],
+      routes: [["SLOW", "G", [100001, 100098, 100006]], ["L8", "G", [100003, 100006]], ["L9", "G", [100004, 100006]]],
+    }).fetch;
+    const { text, data } = await route({ from: "100001", to: "41.2,29.1", walk_m: 100, live: 0 }, fetchImpl);
+    expect(data).toMatchObject({ direct: 1, withChange: 2 });
+    expect(data.results.map((o: { changes: number }) => o.changes)).toEqual([1, 1, 0]); // changes first: they're faster
+    expect(data.results[2]).toMatchObject({ line: "SLOW" });
+    expect(text).toContain("3 option(s): 1 direct, and 2 with one change that are clearly faster.");
+  });
+
+  it("keeps the direct bus alone when a change isn't clearly faster", async () => {
+    // FAST goes straight ALFA -> FAR BETA: no change can beat it by 10 minutes.
+    const fetchImpl = cityFetch({ routes: [["FAST", "G", [100001, 100006]], ["L8", "G", [100003, 100006]]] }).fetch;
+    const { data } = await route({ from: "100001", to: "41.2,29.1", walk_m: 100, live: 0 }, fetchImpl);
+    expect(data).toMatchObject({ direct: 1, withChange: 0 });
+  });
+
+  it("says to walk when every bus is slower than walking", async () => {
+    // From ALFA's far side to YANYOL (~840 m) the only bus detours ~90 km via UZAK.
+    const fetchImpl = cityFetch({ extraStops: [DETOUR], routes: [["LOOPY", "G", [100002, 100099, 100009]]] }).fetch;
+    const { data } = await route({ from: "100002", to: "41.0,28.99", walk_m: 100, live: 0 }, fetchImpl);
+    expect(data.total).toBe(0);
+    expect(data.message).toMatch(/walking \(~\d+ min\) is about as fast as any bus here/);
   });
 });
 
