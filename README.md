@@ -90,16 +90,6 @@ The tests are layered:
 - **Property tests** ([fast-check](https://fast-check.dev)) check rules that must always hold, using generated inputs. `FC_NUM_RUNS=20000 npm test` runs about 240k cases.
 - **`npm run audit`** runs every tool against real lines and checks that the answers are consistent. For example, every bus on a route must count as heading to its final stop.
 
-## Roadmap
-
-- [x] `get_line_stops`: ordered stops along a line
-- [x] `get_timetable`: scheduled departures
-- [x] `get_live_buses`: real-time bus positions for a line
-- [x] `find_stops_near`: stops near a coordinate
-- [x] `find_place`: place names and addresses to coordinates
-- [ ] İsbike bike-share stations
-- [ ] Publish to npm and an MCP server registry
-
 ## Data
 
 Data comes from İETT via the [İBB Open Data Portal](https://data.ibb.gov.tr/en/dataset/iett-ibb-web-servisi). Place lookups use [Nominatim](https://nominatim.org); place data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), ODbL. This project is not affiliated with İETT, İBB or OpenStreetMap.
