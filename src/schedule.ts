@@ -70,6 +70,8 @@ const timesFor = (deps: Departure[], direction: string, dayType: DayType) =>
 export interface UpcomingDeparture {
   time: string;
   minutesUntil: number;
+  /** Set when İETT has announced this departure won't run today. */
+  cancelled?: true;
 }
 
 /**
@@ -98,6 +100,32 @@ export function nextDepartures(
     .map(({ t, until }) => ({ time: formatMinutes(t), minutesUntil: until }));
 }
 
+/**
+ * Like nextDepartures, but marks departures in `cancelled` ("HH:MM") and keeps
+ * going until `count` departures that do run are listed, so a cancellation
+ * never hides the next real bus.
+ */
+export function nextDeparturesWithCancellations(
+  deps: Departure[],
+  direction: string,
+  clock: IstanbulClock,
+  count: number,
+  cancelled: ReadonlySet<string>,
+): UpcomingDeparture[] {
+  if (cancelled.size === 0) return nextDepartures(deps, direction, clock, count);
+  const out: UpcomingDeparture[] = [];
+  let running = 0;
+  for (const d of nextDepartures(deps, direction, clock, count + cancelled.size)) {
+    if (running === count) break;
+    if (cancelled.has(d.time)) out.push({ ...d, cancelled: true });
+    else {
+      out.push(d);
+      running++;
+    }
+  }
+  return out;
+}
+
 export interface DaySummary {
   count: number;
   first: string | null;
@@ -106,12 +134,19 @@ export interface DaySummary {
   byHour: string[];
 }
 
-export function summarizeDay(deps: Departure[], direction: string, dayType: DayType): DaySummary {
+/** `cancelled` ("HH:MM") times get a "×" after their minutes in `byHour`, e.g. "18: 00 10× 20". */
+export function summarizeDay(
+  deps: Departure[],
+  direction: string,
+  dayType: DayType,
+  cancelled: ReadonlySet<string> = new Set(),
+): DaySummary {
   const day = serviceDay(timesFor(deps, direction, dayType));
   const groups = new Map<string, string[]>();
   for (const t of day) {
-    const [hh, mm] = formatMinutes(t).split(":") as [string, string];
-    groups.set(hh, [...(groups.get(hh) ?? []), mm]);
+    const time = formatMinutes(t);
+    const [hh, mm] = time.split(":") as [string, string];
+    groups.set(hh, [...(groups.get(hh) ?? []), cancelled.has(time) ? `${mm}×` : mm]);
   }
   return {
     count: day.length,

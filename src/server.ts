@@ -3,7 +3,7 @@ import { z } from "zod";
 import { IettClient, type Line, type LineDirection, type Stop } from "./iett/client.js";
 import { IettError, RateLimitError } from "./iett/soap.js";
 import { arrivalsAtStop, placeBuses, STALE_AFTER_SECONDS, type PlacedBus } from "./live.js";
-import { istanbulClock, nextDepartures, summarizeDay } from "./schedule.js";
+import { istanbulClock, nextDeparturesWithCancellations, summarizeDay } from "./schedule.js";
 import type { DayType } from "./iett/client.js";
 import { directionsToward, findLines, nearbyStops, normalizeLineCode, resolveLine, routeEnds, searchStops, type TowardMatch } from "./search.js";
 import { distanceMeters, isInIstanbul } from "./geo.js";
@@ -733,8 +733,9 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
       description:
         "Scheduled departures of an Istanbul İETT line from the first stop of each direction. By default shows " +
         "today's next departures (Istanbul time) plus the first and last bus; pass 'day' for another day type and " +
-        "'full' for every departure. Times are at the starting stop, not at stops along the way: to see whether a " +
-        "bus is close to a stop, use get_live_buses. Public holidays may run a different schedule.",
+        "'full' for every departure. Today's departures that İETT has announced as cancelled are marked, so the " +
+        "next listed bus is one that runs. Times are at the starting stop, not at stops along the way: to see " +
+        "whether a bus is close to a stop, use get_live_buses. Public holidays may run a different schedule.",
       inputSchema: {
         line: z.string().trim().min(1).max(MAX_TEXT).describe("Line code, e.g. '500T'"),
         day: z.enum(["today", "weekday", "saturday", "sunday"]).default("today").describe("Which schedule to show"),
@@ -750,7 +751,19 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
         const match = resolveLine(lines, line);
         if (!match) return unknownLine(lines, line);
 
-        const [{ departures }, route] = await Promise.all([client.getTimetable(match.code), client.getLineStops(match.code)]);
+        // Today's cancellations are extra: never fail or hold up the timetable for them.
+        const announcementsP =
+          day === "today"
+            ? Promise.race([
+                client.getAnnouncements().catch(() => null),
+                new Promise<null>((r) => setTimeout(() => r(null), 5000).unref?.()),
+              ])
+            : Promise.resolve(null);
+        const [{ departures }, route, announcements] = await Promise.all([
+          client.getTimetable(match.code),
+          client.getLineStops(match.code),
+          announcementsP,
+        ]);
         const title = `Line ${match.code} (${match.name})`;
         if (departures.length === 0) {
           return info(`İETT has no timetable for ${title}.`, { line: match.code, directions: [] });
@@ -782,29 +795,57 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
           if (filtered.length) dirs = filtered;
         }
 
+        // Cancelled trips name the stop they were to leave from. Match it to the direction that starts
+        // there; trips starting mid-route (a garage, a short-turn) aren't in this timetable and get a note.
+        const lineKey = normalizeLineCode(match.code);
+        const cancellations = (announcements ?? []).filter((a) => a.kind === "trip" && a.cancelled && normalizeLineCode(a.line) === lineKey);
+        const allDirs = [...new Set(departures.map((d) => d.direction))];
+        const firstStop = (dir: string) => normalize(route.directions.find((r) => r.direction === dir)?.stops[0]?.name ?? label(dir).from);
+        const cancelledByDir = new Map<string, Set<string>>(allDirs.map((d) => [d, new Set<string>()]));
+        const unplaced: string[] = [];
+        for (const a of cancellations) {
+          const { from, time } = a.cancelled!;
+          const dir = allDirs.find((d) => firstStop(d) === normalize(from));
+          const scheduled = dir && departures.some((d) => d.direction === dir && d.time === time);
+          if (dir && scheduled) cancelledByDir.get(dir)!.add(time);
+          else unplaced.push(`${time} from ${from}`);
+        }
+
         const clock = istanbulClock(now());
         const dayType: DayType = day === "today" ? clock.dayType : day;
         const sections = dirs.map((dir) => {
           const { from, to } = label(dir);
-          const summary = summarizeDay(departures, dir, dayType);
-          const upcoming = day === "today" ? nextDepartures(departures, dir, clock, count) : [];
+          const cancelled = day === "today" ? cancelledByDir.get(dir)! : new Set<string>();
+          const summary = summarizeDay(departures, dir, dayType, cancelled);
+          const upcoming = day === "today" ? nextDeparturesWithCancellations(departures, dir, clock, count, cancelled) : [];
           const lines = [`${from === to ? `Loop from ${from}` : `From ${from} toward ${to}`}, ${DAY_LABELS[dayType]}:`];
           if (summary.count === 0) lines.push("  No departures scheduled.");
           else lines.push(`  ${summary.count} departures, first ${summary.first}, last ${summary.last}.`);
+          if (cancelled.size) {
+            lines.push(`  Cancelled today: ${[...cancelled].sort().join(", ")} (İETT announcement).`);
+          }
           if (day === "today" && summary.count > 0) {
             lines.push(
               upcoming.length
-                ? `  Next: ${upcoming.map((u) => `${u.time} (${formatWait(u.minutesUntil)})`).join(", ")}`
+                ? `  Next: ${upcoming.map((u) => `${u.time} (${u.cancelled ? "cancelled" : formatWait(u.minutesUntil)})`).join(", ")}`
                 : "  No more departures today.",
             );
           }
           if (full) lines.push(...summary.byHour.map((h) => `    ${h}`));
-          return { text: lines.join("\n"), data: { direction: dir, from, to, dayType, ...summary, upcoming } };
+          return {
+            text: lines.join("\n"),
+            data: { direction: dir, from, to, dayType, ...summary, cancelled: [...cancelled].sort(), upcoming },
+          };
         });
 
         const caveat = "Times are departures from the first stop.";
-        const text = `${title}${note ? `\n(${note})` : ""}\n\n${sections.map((x) => x.text).join("\n\n")}\n\n(${caveat})`;
-        const notes = [...(note ? [note] : []), caveat];
+        const extra = day === "today" && unplaced.length
+          ? `Also cancelled today, on trips that start partway along the route and aren't in this timetable: ${unplaced.join(", ")}.`
+          : "";
+        const marks = full && sections.some((x) => x.data.cancelled.length) ? "× marks a cancelled departure." : "";
+        const tail = [extra, marks, caveat].filter(Boolean).join(" ");
+        const text = `${title}${note ? `\n(${note})` : ""}\n\n${sections.map((x) => x.text).join("\n\n")}\n\n(${tail})`;
+        const notes = [...(note ? [note] : []), tail];
         return ok(text, { line: match.code, directions: sections.map((x) => x.data), note: notes.join(" ") });
       }),
   );

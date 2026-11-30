@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { toTimetable, type RawDeparture } from "../src/iett/client.js";
-import { istanbulClock, nextDepartures, serviceDay, summarizeDay, type IstanbulClock } from "../src/schedule.js";
+import { istanbulClock, nextDepartures, nextDeparturesWithCancellations, serviceDay, summarizeDay, type IstanbulClock } from "../src/schedule.js";
 import { rawTimetable500T } from "./helpers.js";
 
 const { departures } = toTimetable("500T", rawTimetable500T as RawDeparture[]);
@@ -107,3 +107,23 @@ describe("summarizeDay", () => {
     expect(s.byHour).toEqual(["05: 40 50", "06: 00", "08: 00 08 16 24", "23: 15 30 45", "00: 00 20"]);
   });
 });
+
+describe("nextDeparturesWithCancellations", () => {
+  const deps = ["08:00", "08:10", "08:20", "08:30", "08:40"].map((time) => ({ line: "X", direction: "G", dayType: "weekday" as const, time, route: null }));
+  const clock: IstanbulClock = { dayType: "weekday", previousDayType: "weekday", minutes: 8 * 60 };
+
+  it("marks cancelled departures and still returns the requested number that run", () => {
+    const out = nextDeparturesWithCancellations(deps, "G", clock, 2, new Set(["08:00", "08:20"]));
+    expect(out.map((d) => `${d.time}${d.cancelled ? "x" : ""}`)).toEqual(["08:00x", "08:10", "08:20x", "08:30"]);
+  });
+
+  it("is the same as nextDepartures when nothing is cancelled", () => {
+    expect(nextDeparturesWithCancellations(deps, "G", clock, 3, new Set())).toEqual(nextDepartures(deps, "G", clock, 3));
+  });
+
+  it("stops at the end of the day even if every remaining bus is cancelled", () => {
+    const all = new Set(deps.map((d) => d.time));
+    expect(nextDeparturesWithCancellations(deps, "G", clock, 2, all).every((d) => d.cancelled)).toBe(true);
+  });
+});
+

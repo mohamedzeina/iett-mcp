@@ -209,7 +209,9 @@ describe("MCP server", () => {
     const text = textOf(await client.callTool({ name: "get_timetable", arguments: { line: "500T", toward: "levent" } }));
     expect(text).toContain("From TUZLA ŞİFA MAHALLESİ toward 4. LEVENT METRO, weekdays:");
     expect(text).toContain("  11 departures, first 04:10, last 22:30.");
-    expect(text).toContain("  Next: 21:10 (in 5h 15m), 21:30 (in 5h 35m), 21:50 (in 5h 55m), 22:10 (in 6h 15m), 22:30 (in 6h 35m)");
+    // The fixture announces the 21:30 from TUZLA ŞİFA MAHALLESİ as cancelled.
+    expect(text).toContain("  Cancelled today: 21:30 (İETT announcement).");
+    expect(text).toContain("  Next: 21:10 (in 5h 15m), 21:30 (cancelled), 21:50 (in 5h 55m), 22:10 (in 6h 15m), 22:30 (in 6h 35m)");
     expect(text).not.toContain("toward TUZLA");
     // Only one direction is shown, so the note must not claim both are.
     expect(text).toContain('Toward "levent": matched by the line name');
@@ -240,6 +242,68 @@ describe("MCP server", () => {
     expect(text).toContain("first 05:50, last 00:30.");
     expect(text).toMatch(/    08: 00 10 20\n    23: 30 45\n    00: 00 15 30/);
     expect(text).not.toContain("Next:");
+  });
+
+  describe("get_timetable cancellations", () => {
+    /** The fake İETT, with these announcements instead of the fixture's. */
+    const withAnnouncements = (rows: unknown[] | "down") => {
+      const base = fakeIettFetch().fetch;
+      return (async (url: string | URL | Request, init?: RequestInit) => {
+        const op = String((init?.headers as Record<string, string>)["SOAPAction"]).replace(/"/g, "").split("/").pop();
+        if (op === "GetDuyurular_json") return rows === "down" ? new Response("down", { status: 503 }) : new Response(soapResponse(op, rows));
+        return base(url, init);
+      }) as typeof fetch;
+    };
+    const trip = (from: string, time: string) => ({
+      HATKODU: "500T",
+      HAT: "TUZLA SIFA MAHALLESI - 4. LEVENT METRO",
+      TIP: "Sefer",
+      GUNCELLEME_SAATI: "Kayit Saati: 04:05",
+      MESAJ: `${from} dan Saat ${time} de hareket etmesi planlanan seferimiz cesitli nedenlerle yapilamayacaktir.`,
+    });
+    const call = async (fetchImpl: typeof fetch, args: Record<string, unknown>) => {
+      const { client, close } = await connect(fetchImpl);
+      cleanup = close;
+      const r = await client.callTool({ name: "get_timetable", arguments: { line: "500T", ...args } });
+      return { text: textOf(r), data: r.structuredContent as { directions: { direction: string; cancelled: string[]; upcoming: { time: string; cancelled?: true }[] }[] } };
+    };
+
+    it("still lists the requested number of buses that run", async () => {
+      const { data } = await call(withAnnouncements([trip("TUZLA SIFA MAHALLESI", "21:10"), trip("TUZLA SIFA MAHALLESI", "21:50")]), { toward: "levent", count: 2 });
+      const g = data.directions[0]!;
+      expect(g.cancelled).toEqual(["21:10", "21:50"]);
+      expect(g.upcoming.map((u) => `${u.time}${u.cancelled ? "x" : ""}`)).toEqual(["21:10x", "21:30", "21:50x", "22:10"]);
+    });
+
+    it("matches the direction by its starting stop, so the other direction is untouched", async () => {
+      const { data } = await call(withAnnouncements([trip("TUZLA SIFA MAHALLESI", "08:00")]), {});
+      const byDir = Object.fromEntries(data.directions.map((d) => [d.direction, d.cancelled]));
+      expect(byDir).toEqual({ G: ["08:00"], D: [] }); // both directions run an 08:00
+    });
+
+    it("notes cancellations on trips that start mid-route instead of dropping them", async () => {
+      const { text, data } = await call(withAnnouncements([trip("B.SONDURAK", "21:30"), trip("TUZLA SIFA MAHALLESI", "12:34")]), {});
+      expect(data.directions.every((d) => d.cancelled.length === 0)).toBe(true);
+      expect(text).toContain("Also cancelled today, on trips that start partway along the route and aren't in this timetable: 21:30 from B.SONDURAK, 12:34 from TUZLA SIFA MAHALLESI.");
+    });
+
+    it("marks cancelled times in the full listing", async () => {
+      const { text } = await call(withAnnouncements([trip("TUZLA SIFA MAHALLESI", "21:30")]), { toward: "levent", full: true });
+      expect(text).toMatch(/    21: 10 30× 50/);
+      expect(text).toContain("× marks a cancelled departure.");
+    });
+
+    it("only applies to today", async () => {
+      const { text, data } = await call(withAnnouncements([trip("TUZLA SIFA MAHALLESI", "21:30")]), { day: "weekday", toward: "levent", full: true });
+      expect(data.directions[0]!.cancelled).toEqual([]);
+      expect(text).not.toMatch(/cancel|×/i);
+    });
+
+    it("shows the timetable when announcements are unavailable", async () => {
+      const { text, data } = await call(withAnnouncements("down"), { toward: "levent" });
+      expect(text).toContain("  Next: 21:10 (in 5h 15m), 21:30 (in 5h 35m)");
+      expect(data.directions[0]!.cancelled).toEqual([]);
+    });
   });
 
   it("get_timetable explains when İETT has no timetable", async () => {
