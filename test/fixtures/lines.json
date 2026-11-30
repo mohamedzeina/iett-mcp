@@ -1,0 +1,30 @@
+[
+  {
+    "SHATKODU": "11C",
+    "SHATADI": "BURHANİYE MAHALLESİ - ÜSKÜDAR MARMARAY",
+    "TARIFE": "İNDİRİMLİ",
+    "HAT_UZUNLUGU": 7.76483,
+    "SEFER_SURESI": 40.47
+  },
+  {
+    "SHATKODU": "500T",
+    "SHATADI": "TUZLA ŞİFA MAHALLESİ - 4. LEVENT METRO",
+    "TARIFE": "2 BİLETLİ",
+    "HAT_UZUNLUGU": 56.7456,
+    "SEFER_SURESI": 272.93
+  },
+  {
+    "SHATKODU": "25G",
+    "SHATADI": "SARIYER - TAKSİM",
+    "TARIFE": "2 BİLETLİ",
+    "HAT_UZUNLUGU": 22.79974,
+    "SEFER_SURESI": 108.29
+  },
+  {
+    "SHATKODU": "SM17",
+    "SHATADI": "YENİDOĞAN/OSMANGAZİ MAH-KARTAL METRO",
+    "TARIFE": "TEK BİLETLİ",
+    "HAT_UZUNLUGU": 22.11711,
+    "SEFER_SURESI": 105.28
+  }
+]
