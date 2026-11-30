@@ -29,7 +29,9 @@ export class RateLimiter {
   retryAfterMs(): number {
     this.prune();
     if (this.timestamps.length < this.limit) return 0;
-    return this.timestamps[0]! + this.windowMs - this.now();
+    // With a zero limit nothing is ever recorded; report a full window rather than NaN.
+    const oldest = this.timestamps[0];
+    return oldest === undefined ? this.windowMs : oldest + this.windowMs - this.now();
   }
 
   get remaining(): number {

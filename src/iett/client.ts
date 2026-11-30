@@ -1,5 +1,5 @@
 import { RateLimiter } from "../rateLimit.js";
-import { callSoapDataSet, callSoapJson, IettError, type DataSetRow, type SoapOptions } from "./soap.js";
+import { callSoapDataSet, callSoapJson, IettError, RateLimitError, type DataSetRow, type SoapOptions } from "./soap.js";
 
 const ROUTE_SERVICE = "UlasimAnaVeri/HatDurakGuzergah.asmx";
 const STOP_DETAIL_SERVICE = "ibb/ibb.asmx";
@@ -254,9 +254,14 @@ export function toTimetable(line: string, rows: unknown): Timetable {
   return { line, departures };
 }
 
+/** After a failed refresh, how long to serve the previous result before trying İETT again. */
+const STALE_RETRY_MS = 60_000;
+
 interface CacheEntry<T> {
   expiresAt: number;
   value: Promise<T>;
+  /** Set once the load succeeds, so a failed refresh can fall back to it. */
+  loaded?: T;
 }
 
 export interface IettClientOptions extends SoapOptions {
@@ -293,7 +298,7 @@ export class IettClient {
       // İETT always has thousands of stops; an empty list means trouble, and caching it would hide every stop for 12h.
       if (stops.length === 0) throw new IettError("İETT returned no stops; its service may be having problems.", true);
       return stops;
-    });
+    }, this.ttl, true);
     return this.stops.value;
   }
 
@@ -303,7 +308,7 @@ export class IettClient {
       const lines = mapRecords(raw, isValidLine, toLine);
       if (lines.length === 0) throw new IettError("İETT returned no bus lines; its service may be having problems.", true);
       return lines;
-    });
+    }, this.ttl, true);
     return this.lines.value;
   }
 
@@ -342,7 +347,7 @@ export class IettClient {
       async () => {
         if (!this.liveLimiter.tryAcquire()) {
           const minutes = Math.max(1, Math.ceil(this.liveLimiter.retryAfterMs() / 60_000));
-          throw new IettError(
+          throw new RateLimitError(
             `İETT limits live bus data to about 100 requests per hour and this server has used its share. ` +
               `Live positions will be available again in about ${minutes} minute(s).`,
           );
@@ -360,13 +365,30 @@ export class IettClient {
     return entry.value;
   }
 
-  private cached<T>(entry: CacheEntry<T> | undefined, load: () => Promise<T>, ttl = this.ttl): CacheEntry<T> {
+  /**
+   * Reuse `entry` while it is fresh, otherwise load again. With `keepStale`,
+   * a failed reload falls back to the previous result: a 12-hour-old stop
+   * list beats failing every tool while İETT is down.
+   */
+  private cached<T>(entry: CacheEntry<T> | undefined, load: () => Promise<T>, ttl = this.ttl, keepStale = false): CacheEntry<T> {
     if (entry && entry.expiresAt > this.now()) return entry;
-    const fresh: CacheEntry<T> = { expiresAt: this.now() + ttl, value: load() };
-    // Don't keep a failed download around; the next call should try again.
-    fresh.value.catch(() => {
-      fresh.expiresAt = 0;
-    });
+    const previous = keepStale ? entry?.loaded : undefined;
+    const fresh: CacheEntry<T> = { expiresAt: this.now() + ttl, value: Promise.resolve() as Promise<T> };
+    fresh.value = load().then(
+      (value) => {
+        fresh.loaded = value;
+        return value;
+      },
+      (err) => {
+        // Don't keep a failure around; the next call should try again.
+        fresh.expiresAt = 0;
+        if (previous === undefined) throw err;
+        // Serve the old result, and give İETT a minute before trying again.
+        fresh.expiresAt = this.now() + STALE_RETRY_MS;
+        fresh.loaded = previous;
+        return previous;
+      },
+    );
     return fresh;
   }
 }

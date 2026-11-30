@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildEnvelope,
   callSoapJson,
+  decodeXml,
   DEFAULT_RETRIES,
   DEFAULT_TIMEOUT_MS,
   IettError,
@@ -10,6 +11,21 @@ import {
   RETRY_BACKOFF_MS,
 } from "../src/iett/soap.js";
 import { soapFault, soapResponse } from "./helpers.js";
+
+describe("decodeXml", () => {
+  it("decodes named and numeric entities", () => {
+    expect(decodeXml("Kad&#305;k&#xF6;y &lt;&amp;&gt; &quot;x&quot; &apos;y&apos;")).toBe(`Kadıköy <&> "x" 'y'`);
+  });
+
+  it("decodes in one pass, so escaped entities stay escaped", () => {
+    expect(decodeXml("&amp;lt;")).toBe("&lt;");
+    expect(decodeXml("&#38;lt;")).toBe("&lt;");
+  });
+
+  it("leaves entities for invalid code points as they are", () => {
+    expect(decodeXml("a&#x110000;b&#99999999;c")).toBe("a&#x110000;b&#99999999;c");
+  });
+});
 
 describe("buildEnvelope", () => {
   it("escapes parameter values so input can't break the XML", () => {

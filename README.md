@@ -25,29 +25,33 @@ All tools are read-only.
 
 ## Setup
 
-```bash
-git clone https://github.com/mohamedzeina/iett-mcp.git && cd iett-mcp
-npm install
-npm run build
-```
+Needs Node.js 18.18 or newer. `npx` downloads and runs the server, so there's nothing to install.
 
 **Claude Code:**
 ```bash
-claude mcp add iett -- node /absolute/path/to/iett-mcp/dist/index.js
+claude mcp add iett -- npx -y iett-mcp
 ```
-If you open Claude Code inside this folder, it picks up the server from `.mcp.json` automatically. That version runs from source, so you don't need to build first.
 
 **Claude Desktop / Cursor** (`claude_desktop_config.json` / `.cursor/mcp.json`):
 ```json
 {
   "mcpServers": {
     "iett": {
-      "command": "node",
-      "args": ["/absolute/path/to/iett-mcp/dist/index.js"]
+      "command": "npx",
+      "args": ["-y", "iett-mcp"]
     }
   }
 }
 ```
+
+**From source:**
+```bash
+git clone https://github.com/mohamedzeina/iett-mcp.git && cd iett-mcp
+npm install
+npm run build
+claude mcp add iett -- node /absolute/path/to/iett-mcp/dist/index.js
+```
+If you open Claude Code inside the cloned folder, it picks up the server from `.mcp.json` automatically. That version runs from source, so you don't need to build first.
 
 ## How it works
 

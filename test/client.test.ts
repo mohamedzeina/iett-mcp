@@ -65,6 +65,28 @@ describe("IettClient caching", () => {
     fail = false;
     await expect(client.getAllLines()).resolves.toHaveLength(4);
   });
+
+  it("keeps serving the old stop list when a refresh fails, retrying after a minute", async () => {
+    let now = 0;
+    let fail = false;
+    const fake = fakeIettFetch();
+    const flaky = (async (url: string | URL | Request, init?: RequestInit) =>
+      fail ? new Response("down", { status: 503 }) : fake.fetch(url, init)) as typeof fetch;
+    const client = new IettClient({ fetch: flaky, retries: 0, cacheTtlMs: 1000, now: () => now });
+
+    const first = await client.getAllStops();
+    fail = true;
+    now = 1500; // expired, and İETT is down
+    await expect(client.getAllStops()).resolves.toEqual(first);
+    now = 30_000; // inside the minute: no new request
+    await expect(client.getAllStops()).resolves.toEqual(first);
+    expect(fake.calls).toEqual(["GetDurak_json"]);
+
+    fail = false;
+    now = 62_000; // after the minute: tries again and succeeds
+    await client.getAllStops();
+    expect(fake.calls).toEqual(["GetDurak_json", "GetDurak_json"]);
+  });
 });
 
 describe("toLineStops", () => {

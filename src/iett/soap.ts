@@ -26,6 +26,14 @@ export class IettError extends Error {
   }
 }
 
+/** İETT's live-data quota is used up; the message already says when to retry. */
+export class RateLimitError extends IettError {
+  constructor(message: string) {
+    super(message);
+    this.name = "RateLimitError";
+  }
+}
+
 export interface SoapOptions {
   fetch?: typeof fetch;
   timeoutMs?: number;
@@ -45,15 +53,18 @@ export function escapeXml(value: string): string {
   return value.replace(/[&<>"']/g, (c) => XML_ESCAPES[c]!);
 }
 
+const NAMED_ENTITIES: Record<string, string> = { lt: "<", gt: ">", quot: '"', apos: "'", amp: "&" };
+
+/**
+ * Decode XML entities in one pass, so "&amp;lt;" becomes "&lt;" rather than
+ * "<". Entities that don't name a valid character are left as they are.
+ */
 export function decodeXml(value: string): string {
-  return value
-    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(Number(dec)))
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&amp;/g, "&");
+  return value.replace(/&(?:#x([0-9a-f]+)|#(\d+)|(lt|gt|quot|apos|amp));/gi, (match, hex, dec, name) => {
+    if (name) return NAMED_ENTITIES[name] ?? match;
+    const code = hex ? parseInt(hex, 16) : Number(dec);
+    return code <= 0x10ffff ? String.fromCodePoint(code) : match;
+  });
 }
 
 export function buildEnvelope(operation: string, params: Record<string, string>): string {

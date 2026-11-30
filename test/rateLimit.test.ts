@@ -32,4 +32,10 @@ describe("RateLimiter", () => {
     now = 1001;
     expect(limiter.tryAcquire()).toBe(true);
   });
+
+  it("reports a full window, not NaN, when the limit is zero", () => {
+    const limiter = new RateLimiter(0, 1000, () => 0);
+    expect(limiter.tryAcquire()).toBe(false);
+    expect(limiter.retryAfterMs()).toBe(1000);
+  });
 });

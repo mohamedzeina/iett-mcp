@@ -1,7 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { IettClient, type Line, type LineDirection, type Stop } from "./iett/client.js";
-import { IettError } from "./iett/soap.js";
+import { IettError, RateLimitError } from "./iett/soap.js";
 import { arrivalsAtStop, placeBuses, STALE_AFTER_SECONDS, type PlacedBus } from "./live.js";
 import { istanbulClock, nextDepartures, summarizeDay } from "./schedule.js";
 import type { DayType } from "./iett/client.js";
@@ -41,7 +41,9 @@ async function safely(run: () => Promise<ToolResult>): Promise<ToolResult> {
     return await run();
   } catch (err) {
     const message =
-      err instanceof IettError
+      err instanceof RateLimitError
+        ? err.message
+        : err instanceof IettError
         ? `${err.message} The İETT service may be temporarily down; try again in a minute.`
         : err instanceof GeocodeError
           ? `${err.message} Try again shortly, or ask the user to share their location as coordinates.`
@@ -448,10 +450,16 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
         if (toward) {
           const found = directionsToward(route.directions, toward);
           let filtered = dirs.filter((d) => found.matches.some((m) => m.direction === d));
-          // Directions without a stop list can still match by the line name.
-          if (!filtered.length) filtered = dirs.filter((d) => normalize(label(d).to).includes(normalize(toward)));
+          if (filtered.length) {
+            note = towardNote(toward, found);
+          } else {
+            // Directions without a stop list can still match by the line name.
+            filtered = dirs.filter((d) => normalize(label(d).to).includes(normalize(toward)));
+            note = filtered.length
+              ? `Toward "${toward}": matched by the line name, since İETT has no stop list for this direction.`
+              : towardNote(toward, { matches: [], via: null });
+          }
           if (filtered.length) dirs = filtered;
-          note = filtered.length ? towardNote(toward, found) : towardNote(toward, { matches: [], via: null });
         }
 
         const clock = istanbulClock(now());

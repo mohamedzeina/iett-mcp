@@ -211,6 +211,21 @@ describe("MCP server", () => {
     expect(text).toContain("  11 departures, first 04:10, last 22:30.");
     expect(text).toContain("  Next: 21:10 (in 5h 15m), 21:30 (in 5h 35m), 21:50 (in 5h 55m), 22:10 (in 6h 15m), 22:30 (in 6h 35m)");
     expect(text).not.toContain("toward TUZLA");
+    // Only one direction is shown, so the note must not claim both are.
+    expect(text).toContain('Toward "levent": matched by the line name');
+    expect(text).not.toContain("both directions are shown");
+  });
+
+  it("get_live_buses reports a used-up quota without blaming an outage", async () => {
+    const server = createServer(new IettClient({ fetch: fakeIettFetch().fetch, retries: 0, liveRequestsPerHour: 0 }), { now: () => NOW });
+    const client = new Client({ name: "test-client", version: "1.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    cleanup = () => Promise.all([client.close(), server.close()]);
+    const result = await client.callTool({ name: "get_live_buses", arguments: { line: "500T" } });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toMatch(/available again in about \d+ minute/);
+    expect(textOf(result)).not.toMatch(/temporarily down/);
   });
 
   it("get_timetable lists a whole day by hour, across midnight", async () => {
