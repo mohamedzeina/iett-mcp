@@ -1,11 +1,22 @@
 import stops from "./fixtures/stops.json" with { type: "json" };
 import lines from "./fixtures/lines.json" with { type: "json" };
+import live500T from "./fixtures/live-500T.json" with { type: "json" };
 import { readFileSync } from "node:fs";
 import { escapeXml } from "../src/iett/soap.js";
 
 /** Small samples of real İETT responses (captured 2026-11-30). */
 export const rawStops = stops;
 export const rawLines = lines;
+
+/** Real GetHatOtoKonum_json records for 500T. */
+export const rawLive500T = live500T;
+
+/** Made-up live positions for 25G, placed at stops from the 25G stop fixture. */
+export const rawLive25G = [
+  { kapino: "A-101", boylam: "28.98", enlem: "41.05", hatkodu: "25G", guzergahkodu: "25G_D_D0", hatad: "SARIYER - TAKSİM", yon: "SARIYER", son_konum_zamani: "2026-11-30 15:54:30", yakinDurakKodu: "121212" },
+  { kapino: "A-102", boylam: "29.01", enlem: "41.07", hatkodu: "25G", guzergahkodu: "25G_D_D0", hatad: "SARIYER - TAKSİM", yon: "SARIYER", son_konum_zamani: "2026-11-30 15:54:50", yakinDurakKodu: "113352" },
+  { kapino: "A-103", boylam: "29.05", enlem: "41.16", hatkodu: "25G", guzergahkodu: "25G_G_D0", hatad: "SARIYER - TAKSİM", yon: "TAKSİM", son_konum_zamani: "2026-11-30 15:54:40", yakinDurakKodu: "112911" },
+];
 
 /** Real DurakDetay_GYY response for line 25G, trimmed to a few stops per direction. */
 export const lineStops25G = readFileSync(new URL("./fixtures/line-stops-25G.xml", import.meta.url), "utf8");
@@ -40,6 +51,11 @@ export function fakeIettFetch() {
     if (op === "DurakDetay_GYY") {
       const is25G = String(init?.body).includes("<hat_kodu>25G</hat_kodu>");
       return new Response(is25G ? lineStops25G : emptyDataSet, { status: 200 });
+    }
+    if (op === "GetHatOtoKonum_json") {
+      const body = String(init?.body);
+      const data = body.includes("<HatKodu>25G<") ? rawLive25G : body.includes("<HatKodu>500T<") ? rawLive500T : [];
+      return new Response(soapResponse(op, data), { status: 200 });
     }
     const data = op === "GetDurak_json" ? rawStops : op === "GetHat_json" ? rawLines : [];
     return new Response(soapResponse(op, data), { status: 200 });

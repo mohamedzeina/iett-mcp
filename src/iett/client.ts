@@ -1,7 +1,12 @@
-import { callSoapDataSet, callSoapJson, type DataSetRow, type SoapOptions } from "./soap.js";
+import { RateLimiter } from "../rateLimit.js";
+import { callSoapDataSet, callSoapJson, IettError, type DataSetRow, type SoapOptions } from "./soap.js";
 
 const ROUTE_SERVICE = "UlasimAnaVeri/HatDurakGuzergah.asmx";
 const STOP_DETAIL_SERVICE = "ibb/ibb.asmx";
+const FLEET_SERVICE = "FiloDurum/SeferGerceklesme.asmx";
+const LIVE_CACHE_TTL_MS = 30 * 1000;
+/** İETT documents a limit of 100 requests/hour for the fleet service; keep a margin. */
+const LIVE_REQUESTS_PER_HOUR = 90;
 const DEFAULT_CACHE_TTL_MS = 12 * 60 * 60 * 1000; // stops and lines change rarely
 
 /** Raw stop record as returned by İETT's GetDurak_json. */
@@ -133,6 +138,53 @@ export function toLineStops(line: string, rows: DataSetRow[]): LineStops {
   return { line, directions };
 }
 
+/** Raw vehicle record as returned by İETT's GetHatOtoKonum_json. */
+export interface RawLiveBus {
+  kapino: string;
+  boylam: string | null;
+  enlem: string | null;
+  hatkodu: string;
+  guzergahkodu: string | null;
+  hatad: string | null;
+  yon: string | null;
+  son_konum_zamani: string | null;
+  yakinDurakKodu: string | null;
+}
+
+export interface LiveBus {
+  /** Fleet door number painted on the bus, e.g. "C-418". */
+  vehicle: string;
+  line: string;
+  /** "G" or "D", matching the directions of getLineStops. */
+  direction: string | null;
+  /** Destination shown on the bus. */
+  destination: string | null;
+  lat: number | null;
+  lon: number | null;
+  nearestStopCode: number | null;
+  /** ISO timestamp of the last position report. */
+  updatedAt: string | null;
+}
+
+/** İETT reports Istanbul local time (UTC+3, no DST) without an offset. */
+export function parseIstanbulTime(value: string | null): string | null {
+  const m = value?.trim().match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})$/);
+  return m ? `${m[1]}T${m[2]}+03:00` : null;
+}
+
+export function toLiveBus(raw: RawLiveBus): LiveBus {
+  return {
+    vehicle: raw.kapino.trim(),
+    line: raw.hatkodu.trim(),
+    direction: raw.guzergahkodu?.match(/_([GD])_/)?.[1] ?? null,
+    destination: raw.yon?.trim() || null,
+    lat: toNumber(raw.enlem ?? undefined),
+    lon: toNumber(raw.boylam ?? undefined),
+    nearestStopCode: toNumber(raw.yakinDurakKodu ?? undefined),
+    updatedAt: parseIstanbulTime(raw.son_konum_zamani),
+  };
+}
+
 interface CacheEntry<T> {
   expiresAt: number;
   value: Promise<T>;
@@ -140,6 +192,8 @@ interface CacheEntry<T> {
 
 export interface IettClientOptions extends SoapOptions {
   cacheTtlMs?: number;
+  liveCacheTtlMs?: number;
+  liveRequestsPerHour?: number;
   now?: () => number;
 }
 
@@ -151,12 +205,15 @@ export class IettClient {
   private stops?: CacheEntry<Stop[]>;
   private lines?: CacheEntry<Line[]>;
   private lineStops = new Map<string, CacheEntry<LineStops>>();
+  private liveBuses = new Map<string, CacheEntry<LiveBus[]>>();
   private readonly ttl: number;
   private readonly now: () => number;
+  private readonly liveLimiter: RateLimiter;
 
   constructor(private readonly opts: IettClientOptions = {}) {
     this.ttl = opts.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
     this.now = opts.now ?? Date.now;
+    this.liveLimiter = new RateLimiter(opts.liveRequestsPerHour ?? LIVE_REQUESTS_PER_HOUR, 60 * 60 * 1000, this.now);
   }
 
   getAllStops(): Promise<Stop[]> {
@@ -188,9 +245,39 @@ export class IettClient {
     return entry.value;
   }
 
-  private cached<T>(entry: CacheEntry<T> | undefined, load: () => Promise<T>): CacheEntry<T> {
+  /**
+   * Current positions of a line's buses. `code` must be İETT's exact line code.
+   * Cached for 30 seconds per line and rate limited to stay inside İETT's
+   * hourly quota for this service.
+   */
+  getLiveBuses(code: string): Promise<LiveBus[]> {
+    const ttl = this.opts.liveCacheTtlMs ?? LIVE_CACHE_TTL_MS;
+    const entry = this.cached(
+      this.liveBuses.get(code),
+      async () => {
+        if (!this.liveLimiter.tryAcquire()) {
+          const minutes = Math.max(1, Math.ceil(this.liveLimiter.retryAfterMs() / 60_000));
+          throw new IettError(
+            `İETT limits live bus data to about 100 requests per hour and this server has used its share. ` +
+              `Live positions will be available again in about ${minutes} minute(s).`,
+          );
+        }
+        // No retries: each attempt costs part of the hourly quota.
+        const raw = await callSoapJson<RawLiveBus[]>(FLEET_SERVICE, "GetHatOtoKonum_json", { HatKodu: code }, {
+          ...this.opts,
+          retries: 0,
+        });
+        return raw.map(toLiveBus);
+      },
+      ttl,
+    );
+    this.liveBuses.set(code, entry);
+    return entry.value;
+  }
+
+  private cached<T>(entry: CacheEntry<T> | undefined, load: () => Promise<T>, ttl = this.ttl): CacheEntry<T> {
     if (entry && entry.expiresAt > this.now()) return entry;
-    const fresh: CacheEntry<T> = { expiresAt: this.now() + this.ttl, value: load() };
+    const fresh: CacheEntry<T> = { expiresAt: this.now() + ttl, value: load() };
     // Don't keep a failed download around; the next call should try again.
     fresh.value.catch(() => {
       fresh.expiresAt = 0;

@@ -1,0 +1,24 @@
+[
+  {
+    "kapino": "C-418",
+    "boylam": "29.0090543333333",
+    "enlem": "41.0829313333333",
+    "hatkodu": "500T",
+    "guzergahkodu": "500T_D_D0",
+    "hatad": "TUZLA ŞİFA MAHALLESİ - 4. LEVENT METRO",
+    "yon": "ŞİFA SONDURAK",
+    "son_konum_zamani": "2026-11-30 15:54:52",
+    "yakinDurakKodu": "301341"
+  },
+  {
+    "kapino": "C-406",
+    "boylam": "29.368468",
+    "enlem": "40.8399483333333",
+    "hatkodu": "500T",
+    "guzergahkodu": "500T_G_D0",
+    "hatad": "TUZLA ŞİFA MAHALLESİ - 4. LEVENT METRO",
+    "yon": "4.LEVENT METRO",
+    "son_konum_zamani": "2026-11-30 15:54:58",
+    "yakinDurakKodu": "213832"
+  }
+]

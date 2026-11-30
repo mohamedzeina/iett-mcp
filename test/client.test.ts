@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { IettClient, toLine, toLineStops, toStop, type RawStop } from "../src/iett/client.js";
-import { fakeIettFetch, rawStops } from "./helpers.js";
+import { IettClient, parseIstanbulTime, toLine, toLineStops, toLiveBus, toStop, type RawStop } from "../src/iett/client.js";
+import { fakeIettFetch, rawLive500T, rawStops } from "./helpers.js";
 
 describe("toStop", () => {
   it("parses İETT's WKT coordinates and flags", () => {
@@ -103,5 +103,66 @@ describe("IettClient.getLineStops", () => {
     await client.getLineStops("25G");
     await client.getLineStops("NOPE");
     expect(fake.calls).toEqual(["DurakDetay_GYY", "DurakDetay_GYY"]);
+  });
+});
+
+describe("toLiveBus", () => {
+  it("maps a real İETT vehicle record", () => {
+    expect(toLiveBus(rawLive500T[0]!)).toEqual({
+      vehicle: "C-418",
+      line: "500T",
+      direction: "D",
+      destination: "ŞİFA SONDURAK",
+      lat: 41.0829313333333,
+      lon: 29.0090543333333,
+      nearestStopCode: 301341,
+      updatedAt: "2026-11-30T15:54:52+03:00",
+    });
+  });
+
+  it("reads Istanbul local time as UTC+3", () => {
+    expect(new Date(parseIstanbulTime("2026-11-30 15:54:52")!).toISOString()).toBe("2026-11-30T12:54:52.000Z");
+    expect(parseIstanbulTime("not a date")).toBeNull();
+    expect(parseIstanbulTime(null)).toBeNull();
+  });
+});
+
+describe("IettClient.getLiveBuses", () => {
+  it("fetches positions and caches them for 30 seconds", async () => {
+    let now = 0;
+    const fake = fakeIettFetch();
+    const client = new IettClient({ fetch: fake.fetch, now: () => now });
+    expect(await client.getLiveBuses("500T")).toHaveLength(2);
+    now = 29_000;
+    await client.getLiveBuses("500T");
+    now = 31_000;
+    await client.getLiveBuses("500T");
+    expect(fake.calls).toEqual(["GetHatOtoKonum_json", "GetHatOtoKonum_json"]);
+  });
+
+  it("stops calling İETT once the hourly budget is used", async () => {
+    let now = 0;
+    const fake = fakeIettFetch();
+    const client = new IettClient({ fetch: fake.fetch, now: () => now, liveRequestsPerHour: 2, liveCacheTtlMs: 0 });
+    await client.getLiveBuses("500T");
+    now = 10 * 60_000;
+    await client.getLiveBuses("500T");
+    now = 20 * 60_000;
+    await expect(client.getLiveBuses("500T")).rejects.toThrow(/available again in about 40 minute/);
+    expect(fake.calls).toHaveLength(2);
+
+    now = 60 * 60_000 + 1; // the first request has left the window
+    await expect(client.getLiveBuses("500T")).resolves.toHaveLength(2);
+  });
+
+  it("does not retry live requests, since each attempt costs quota", async () => {
+    let calls = 0;
+    const down = (async () => {
+      calls++;
+      return new Response("down", { status: 503 });
+    }) as typeof fetch;
+    const client = new IettClient({ fetch: down, retries: 3 });
+    await expect(client.getLiveBuses("500T")).rejects.toThrow(/HTTP 503/);
+    expect(calls).toBe(1);
   });
 });
