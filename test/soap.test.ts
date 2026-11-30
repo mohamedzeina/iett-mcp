@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { buildEnvelope, callSoapJson, IettError, parseDataSetRows, parseSoapJson } from "../src/iett/soap.js";
+import {
+  buildEnvelope,
+  callSoapJson,
+  DEFAULT_RETRIES,
+  DEFAULT_TIMEOUT_MS,
+  IettError,
+  parseDataSetRows,
+  parseSoapJson,
+  RETRY_BACKOFF_MS,
+} from "../src/iett/soap.js";
 import { soapFault, soapResponse } from "./helpers.js";
 
 describe("buildEnvelope", () => {
@@ -65,6 +74,24 @@ describe("callSoapJson", () => {
 
     await expect(callSoapJson("Svc.asmx", "GetHat_json", {}, { fetch: fetchStub })).rejects.toBeInstanceOf(IettError);
     expect(calls).toBe(1);
+  });
+
+  it("gives up on a hung İETT within a typical 60 s MCP tool timeout", () => {
+    let worst = 0;
+    for (let attempt = 0; attempt <= DEFAULT_RETRIES; attempt++) {
+      worst += DEFAULT_TIMEOUT_MS + (attempt < DEFAULT_RETRIES ? RETRY_BACKOFF_MS * (attempt + 1) : 0);
+    }
+    expect(worst).toBeLessThan(60_000);
+  });
+
+  it("times out a request that never answers", async () => {
+    const hang = ((_url: unknown, init?: RequestInit) =>
+      new Promise<Response>((_, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal!.reason)))) as typeof fetch;
+    const started = Date.now();
+    await expect(callSoapJson("Svc.asmx", "GetHat_json", {}, { fetch: hang, timeoutMs: 100, retries: 0 })).rejects.toThrow(
+      /Could not reach İETT \(.*timeout.*\)/,
+    );
+    expect(Date.now() - started).toBeLessThan(1000);
   });
 
   it("wraps network errors after retries", async () => {

@@ -9,6 +9,16 @@
 export const IETT_BASE_URL = "https://api.ibb.gov.tr/iett";
 const SOAP_NAMESPACE = "http://tempuri.org/";
 
+/**
+ * Per-attempt timeout. The largest download (all ~15k stops, 3.7 MB) takes
+ * about 3 s. With one retry, a hung İETT fails in ~41 s, inside the 60 s
+ * many MCP clients allow a tool call, so the assistant gets a real error
+ * message instead of a client-side timeout.
+ */
+export const DEFAULT_TIMEOUT_MS = 20_000;
+export const DEFAULT_RETRIES = 1;
+export const RETRY_BACKOFF_MS = 500;
+
 export class IettError extends Error {
   constructor(message: string, readonly retryable = false) {
     super(message);
@@ -137,8 +147,8 @@ export async function callSoap<T>(
   opts: SoapOptions = {},
 ): Promise<T> {
   const doFetch = opts.fetch ?? fetch;
-  const timeoutMs = opts.timeoutMs ?? 60_000;
-  const retries = opts.retries ?? 1;
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const retries = opts.retries ?? DEFAULT_RETRIES;
   const url = `${IETT_BASE_URL}/${servicePath}`;
   const body = buildEnvelope(operation, params);
 
@@ -165,7 +175,7 @@ export async function callSoap<T>(
       const retryable =
         err instanceof IettError ? err.retryable : true; // network errors / timeouts
       if (!retryable || attempt === retries) break;
-      await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
+      await new Promise((r) => setTimeout(r, RETRY_BACKOFF_MS * (attempt + 1)));
     }
   }
 
