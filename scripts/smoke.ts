@@ -17,6 +17,10 @@ console.log(`500T -> ${line ? `${line.name} (${line.lengthKm} km)` : "NOT FOUND"
 const route = await client.getLineStops("25G");
 console.log(`25G stops -> ${route.directions.map((d) => `${d.from} → ${d.to} (${d.stops.length})`).join(", ")}`);
 
+// Uses 1 of İETT's ~100 live requests per hour.
+const live = await client.getLiveBuses("500T");
+console.log(`500T live -> ${live.length} buses reporting`);
+
 if (stops.length < 1000 || lines.length < 100 || !line || route.directions.length === 0) {
   console.error("Smoke test failed: data looks incomplete.");
   process.exit(1);
