@@ -9,7 +9,7 @@ import { directionsToward, findLines, nearbyStops, normalizeLineCode, resolveLin
 import { distanceMeters, isInIstanbul } from "./geo.js";
 import { GeocodeError, Geocoder, OSM_ATTRIBUTION } from "./geocode.js";
 import { normalize, tokens } from "./text.js";
-import { findDirectRoutes, type RouteOption } from "./route.js";
+import { findDirectRoutes, minutesPerStop, WALK_M_PER_MIN, type RouteOption } from "./route.js";
 import { VERSION } from "./version.js";
 
 export const SERVER_NAME = "iett";
@@ -571,7 +571,10 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
         }
 
         const toEnd = (list: TripEnd["stops"]) => list.map((s) => ({ code: s.code, walkM: s.distanceM }));
-        const options = findDirectRoutes(network, toEnd(start.end.stops), toEnd(end.end.stops), limit);
+        // Each line's own pace, from İETT's typical trip time; lines missing from the line list fall back.
+        const tripMinutes = new Map(lines.map((l) => [normalizeLineCode(l.code), l.tripMinutes]));
+        const paceOf = (r: (typeof network)[number]) => minutesPerStop(r, tripMinutes.get(normalizeLineCode(r.line)));
+        const options = findDirectRoutes(network, toEnd(start.end.stops), toEnd(end.end.stops), limit, paceOf);
         if (!options.length) {
           return info(
             `${header}: no İETT line goes directly between stops within ${walk_m} m of each end. ` +
@@ -588,7 +591,7 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
             const lineKey = normalizeLineCode(o.line);
             const notes = (announcements ?? []).filter((a) => normalizeLineCode(a.line) === lineKey);
             const disruptions = { notices: notes.filter((a) => a.kind === "notice").map((a) => a.message), cancelledTrips: notes.filter((a) => a.kind === "trip").length };
-            let nextBus: { vehicle: string; stopsAway: number; ageSeconds: number | null; stale: boolean } | null = null;
+            let nextBus: { vehicle: string; stopsAway: number; etaMinutes: number; ageSeconds: number | null; stale: boolean } | null = null;
             let liveNote: string | null = null;
             if (i < live) {
               try {
@@ -600,7 +603,10 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
                   .filter((b) => b.stopNumber != null && b.stopNumber <= o.board.stopNumber)
                   .map((b) => ({ ...b, stopsAway: o.board.stopNumber - b.stopNumber! }))
                   .sort((a, b) => a.stopsAway - b.stopsAway)[0];
-                if (bus) nextBus = { vehicle: bus.vehicle, stopsAway: bus.stopsAway, ageSeconds: bus.ageSeconds, stale: bus.stale };
+                if (bus) {
+                  const etaMinutes = Math.round(bus.stopsAway * o.minutesPerStop);
+                  nextBus = { vehicle: bus.vehicle, stopsAway: bus.stopsAway, etaMinutes, ageSeconds: bus.ageSeconds, stale: bus.stale };
+                }
                 else liveNote = "no tracked bus heading to this stop right now";
               } catch (err) {
                 liveNote = err instanceof RateLimitError ? "live data quota used up" : "live data unavailable";
@@ -610,20 +616,28 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
           }),
         );
 
-        const fmtStop = (s: RouteOption["board"]) => `${s.name} (stop ${s.code}, ${s.walkM} m walk)`;
+        const walkText = (m: number) => (m === 0 ? "0 m walk" : `${m} m walk, ~${Math.max(1, Math.round(m / WALK_M_PER_MIN))} min`);
+        const fmtStop = (s: RouteOption["board"]) => `${s.name} (stop ${s.code}, ${walkText(s.walkM)})`;
         const body = results.map((r, i) => {
+          const total = r.walkMinutes + r.rideMinutes;
           const parts = [
             `${i + 1}. ${r.line}${r.name ? ` (${r.name})` : ""}, the bus toward ${r.toward}`,
-            `   Board at ${fmtStop(r.board)}, ride ${r.stops} stop(s), get off at ${fmtStop(r.alight)}.`,
+            `   Board at ${fmtStop(r.board)}, ride ${r.stops} stop(s) (about ${r.rideMinutes} min), get off at ${fmtStop(r.alight)}.`,
+            `   About ${total} min walking and riding, plus the wait.`,
           ];
-          if (r.nextBus) parts.push(`   Next bus: ${r.nextBus.vehicle}, ${stopsAwayText(r.nextBus.stopsAway)} (${formatAge(r.nextBus.ageSeconds)}).`);
+          if (r.nextBus) {
+            const eta = r.nextBus.stopsAway === 0 ? "" : `, about ${Math.max(1, r.nextBus.etaMinutes)} min`;
+            parts.push(`   Next bus: ${r.nextBus.vehicle}, ${stopsAwayText(r.nextBus.stopsAway)}${eta} (${formatAge(r.nextBus.ageSeconds)}).`);
+          }
           else if (r.liveNote) parts.push(`   Live: ${r.liveNote}.`);
           const d = r.disruptions;
           if (d.notices.length) parts.push(...d.notices.map((n) => `   Notice: ${n}`));
           if (d.cancelledTrips) parts.push(`   ${d.cancelledTrips} cancelled trip(s) today; see get_disruptions.`);
           return parts.join("\n");
         });
-        const note = "Direct buses only, best first by walking plus stops travelled. Stop counts are not travel times.";
+        const note =
+          "Direct buses only, best first by estimated walking plus riding time. Minutes are estimates from each " +
+          "line's typical trip time in İETT's data; traffic changes them.";
         return ok(`${header}: ${results.length} direct option(s).\n\n${body.join("\n\n")}\n\n(${note})`, {
           ...ends,
           total: results.length,

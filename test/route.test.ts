@@ -5,7 +5,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Geocoder } from "../src/geocode.js";
 import { IettClient, toNetwork, type LineStops } from "../src/iett/client.js";
 import { escapeXml } from "../src/iett/soap.js";
-import { findDirectRoutes, MIN_PER_STOP, WALK_M_PER_MIN, type EndStop } from "../src/route.js";
+import { findDirectRoutes, MIN_PER_STOP, minutesPerStop, PACE_RANGE, WALK_M_PER_MIN, type EndStop } from "../src/route.js";
 import { clusterStops, createServer } from "../src/server.js";
 import { soapResponse } from "./helpers.js";
 
@@ -57,7 +57,7 @@ describe("findDirectRoutes", () => {
     const codes = fc.integer({ min: 1, max: 12 });
     const arb = fc.record({
       network: fc.array(
-        fc.record({ g: fc.array(codes, { minLength: 2, maxLength: 12 }), d: fc.array(codes, { maxLength: 12 }) }),
+        fc.record({ g: fc.array(codes, { minLength: 2, maxLength: 12 }), d: fc.array(codes, { maxLength: 12 }), pace: fc.double({ min: 0.6, max: 6, noNaN: true }) }),
         { minLength: 1, maxLength: 6 },
       ),
       from: fc.uniqueArray(fc.tuple(codes, fc.integer({ min: 0, max: 800 })), { selector: ([c]) => c, maxLength: 5 }),
@@ -66,7 +66,8 @@ describe("findDirectRoutes", () => {
     fc.assert(
       fc.property(arb, ({ network, from, to }) => {
         const lines = network.map((n, i) => line(`L${i}`, n.d.length >= 2 ? { G: n.g, D: n.d } : { G: n.g }));
-        const fast = findDirectRoutes(lines, ends(...from), ends(...to), 100);
+        const pace = new Map(lines.map((l, i) => [l.line, network[i]!.pace]));
+        const fast = findDirectRoutes(lines, ends(...from), ends(...to), 100, (l) => pace.get(l.line)!);
         const fw = new Map(from);
         const tw = new Map(to);
         for (const l of lines) {
@@ -76,7 +77,7 @@ describe("findDirectRoutes", () => {
               for (let j = i + 1; j < dir.stops.length; j++) {
                 const a = fw.get(dir.stops[i]!.code);
                 const b = tw.get(dir.stops[j]!.code);
-                if (a != null && b != null) best = Math.min(best, a / WALK_M_PER_MIN + b / WALK_M_PER_MIN + MIN_PER_STOP * (j - i));
+                if (a != null && b != null) best = Math.min(best, a / WALK_M_PER_MIN + b / WALK_M_PER_MIN + pace.get(l.line)! * (j - i));
               }
           const got = fast.find((r) => r.line === l.line);
           if (best === Infinity) expect(got).toBeUndefined();
@@ -88,6 +89,39 @@ describe("findDirectRoutes", () => {
         }
       }),
     );
+  });
+});
+
+describe("minutesPerStop", () => {
+  it("spreads İETT's round-trip time over the hops of every direction", () => {
+    // 10 + 8 hops in a 36-minute round trip.
+    const l = line("L", { G: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], D: [11, 10, 9, 8, 7, 6, 5, 4, 3] });
+    expect(minutesPerStop(l, 36)).toBeCloseTo(2, 5);
+  });
+
+  it("falls back when there is no trip time, and clamps odd ones", () => {
+    const l = line("L", { G: [1, 2, 3] });
+    expect(minutesPerStop(l, null)).toBe(MIN_PER_STOP);
+    expect(minutesPerStop(l, 0)).toBe(MIN_PER_STOP);
+    expect(minutesPerStop(l, 1000)).toBe(PACE_RANGE.max);
+    expect(minutesPerStop(l, 0.1)).toBe(PACE_RANGE.min);
+  });
+});
+
+describe("findDirectRoutes with real paces", () => {
+  it("ranks a faster line above a slower one with the same stops", () => {
+    const network = [line("SLOW", { G: [1, 2, 3, 4] }), line("FAST", { G: [1, 5, 6, 4] })];
+    const pace = (l: { line: string }) => (l.line === "FAST" ? 1 : 4);
+    const routes = findDirectRoutes(network, ends([1, 0]), ends([4, 0]), 5, pace);
+    expect(routes.map((r) => [r.line, r.rideMinutes])).toEqual([["FAST", 3], ["SLOW", 12]]);
+  });
+
+  it("can prefer a longer walk to a faster line", () => {
+    // Walking 400 m (5 min) to an express beats a slow line from the door.
+    const network = [line("LOCAL", { G: [1, 2, 3, 4, 9] }), line("EXPRESS", { G: [5, 9] })];
+    const pace = (l: { line: string }) => (l.line === "EXPRESS" ? 2 : 3);
+    const routes = findDirectRoutes(network, ends([1, 0], [5, 400]), ends([9, 0]), 1, pace);
+    expect(routes[0]!.line).toBe("EXPRESS");
   });
 });
 
@@ -165,7 +199,8 @@ function cityFetch(opts: CityOptions = {}) {
         soapResponse(op, allStops.map(([code, name, lat, lon]) => ({ SDURAKKODU: code, SDURAKADI: name, KOORDINAT: `POINT (${lon} ${lat})`, ILCEADI: "Test" }))),
       );
     }
-    if (op === "GetHat_json") return new Response(soapResponse(op, [{ SHATKODU: "L1", SHATADI: "YANYOL - BETA" }]));
+    // L1 runs 5 stop-to-stop hops in all (G 3, D 2) in a 15-minute round trip: 3 min a stop.
+    if (op === "GetHat_json") return new Response(soapResponse(op, [{ SHATKODU: "L1", SHATADI: "YANYOL - BETA", SEFER_SURESI: 15 }]));
     if (op === "GetDuyurular_json") {
       return new Response(soapResponse(op, [{ HATKODU: "L1", HAT: "YANYOL - BETA", TIP: "Günlük", GUNCELLEME_SAATI: "Kayit Saati: 08:00", MESAJ: "ORTA DURAGI KAPALIDIR." }]));
     }
@@ -230,7 +265,10 @@ describe("find_route", () => {
     const o = data.results[0];
     expect([o.direction, o.board.code, o.alight.code, o.stops]).toEqual(["G", 100001, 100003, 2]);
     expect(o.nextBus).toMatchObject({ vehicle: "T-1", stopsAway: 1 });
-    expect(text).toContain("Board at ALFA (stop 100001, 0 m walk), ride 2 stop(s), get off at BETA (stop 100003, 0 m walk).");
+    expect(text).toContain("Board at ALFA (stop 100001, 0 m walk), ride 2 stop(s) (about 6 min), get off at BETA (stop 100003, 0 m walk).");
+    expect(text).toContain("About 6 min walking and riding, plus the wait.");
+    expect(text).toContain("Next bus: T-1, 1 stop away, about 3 min");
+    expect(o).toMatchObject({ minutesPerStop: 3, rideMinutes: 6, walkMinutes: 0 });
     expect(text).toContain("Notice: ORTA DURAGI KAPALIDIR.");
   });
 
