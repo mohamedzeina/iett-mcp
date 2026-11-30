@@ -56,7 +56,7 @@ describe("nextDepartures", () => {
     expect(nextDepartures(departures, "G", at("weekday", "weekday", "08:05"), 3)).toEqual([
       { time: "08:10", minutesUntil: 5 },
       { time: "08:20", minutesUntil: 15 },
-      { time: "21:50", minutesUntil: 825 },
+      { time: "21:10", minutesUntil: 785 },
     ]);
   });
 
@@ -84,7 +84,7 @@ describe("nextDepartures", () => {
 describe("summarizeDay", () => {
   it("gives first and last departure in service order, grouped by hour", () => {
     const s = summarizeDay(departures, "D", "weekday");
-    expect(s).toMatchObject({ count: 10, first: "05:40", last: "00:20" });
-    expect(s.byHour).toEqual(["05: 40 50", "06: 00", "08: 00 08 16 24", "23: 45", "00: 00 20"]);
+    expect(s).toMatchObject({ count: 12, first: "05:40", last: "00:20" });
+    expect(s.byHour).toEqual(["05: 40 50", "06: 00", "08: 00 08 16 24", "23: 15 30 45", "00: 00 20"]);
   });
 });

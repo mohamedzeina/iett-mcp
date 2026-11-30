@@ -198,7 +198,7 @@ describe("IettClient.getTimetable", () => {
     const t = await client.getTimetable("500T");
     await client.getTimetable("500T");
     expect(t.departures.filter((d) => d.direction === "G" && d.dayType === "weekday").map((d) => d.time)).toEqual([
-      "04:10", "04:15", "04:20", "08:00", "08:10", "08:20", "21:50", "22:10", "22:30",
+      "04:10", "04:15", "04:20", "08:00", "08:10", "08:20", "21:10", "21:30", "21:50", "22:10", "22:30",
     ]);
     expect(fake.calls).toEqual(["GetPlanlananSeferSaati_json"]);
   });
