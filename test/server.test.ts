@@ -213,4 +213,11 @@ describe("MCP server", () => {
     const result = await client.callTool({ name: "get_timetable", arguments: { line: "11C" } });
     expect(textOf(result)).toContain("İETT has no timetable for Line 11C");
   });
+
+  it("get_timetable lists the outbound direction first", async () => {
+    const { client, close } = await connect(fakeIettFetch().fetch);
+    cleanup = close;
+    const text = textOf(await client.callTool({ name: "get_timetable", arguments: { line: "500T" } }));
+    expect(text.indexOf("toward 4. LEVENT METRO")).toBeLessThan(text.indexOf("toward TUZLA"));
+  });
 });

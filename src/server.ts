@@ -356,7 +356,8 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
           return dir === "D" ? { from: nameTo ?? "?", to: nameFrom ?? "?" } : { from: nameFrom ?? "?", to: nameTo ?? "?" };
         };
 
-        let dirs = [...new Set(departures.map((d) => d.direction))].sort();
+        // Outbound (G) first, like get_line_stops.
+        let dirs = [...new Set(departures.map((d) => d.direction))].sort((a, b) => (a === "G" ? -1 : b === "G" ? 1 : a.localeCompare(b)));
         let note = "";
         if (toward) {
           const target = normalize(toward);
