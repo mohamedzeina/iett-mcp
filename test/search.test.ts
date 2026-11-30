@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { toLine, toStop, type RawLine, type RawStop } from "../src/iett/client.js";
-import { findLines, resolveLine, searchStops } from "../src/search.js";
+import { findLines, nearbyStops, resolveLine, searchStops } from "../src/search.js";
 import { rawLines, rawStops } from "./helpers.js";
 
 const stops = (rawStops as RawStop[]).map(toStop);
@@ -71,5 +71,32 @@ describe("resolveLine", () => {
   it("returns undefined for unknown codes", () => {
     expect(resolveLine(coded, "999X")).toBeUndefined();
     expect(resolveLine(coded, " ")).toBeUndefined();
+  });
+});
+
+describe("nearbyStops", () => {
+  // Right next to the Zincirlikuyu stop toward Beşiktaş (113351).
+  const lat = 41.0697;
+  const lon = 29.0146;
+
+  it("returns stops within the radius, nearest first, with distances", () => {
+    const { results } = nearbyStops(stops, lat, lon, { radiusM: 300, limit: 10 });
+    expect(results.map((s) => s.code)).toEqual([113351, 117211]);
+    expect(results[0]!.distanceM).toBeLessThan(20);
+    expect(results[1]!.distanceM).toBeGreaterThan(200);
+  });
+
+  it("grows with the radius and respects the limit", () => {
+    // All four Zincirlikuyu stops in the fixture are within 700 m.
+    const wide = nearbyStops(stops, lat, lon, { radiusM: 700, limit: 10 });
+    expect(wide.results.map((s) => s.code)).toEqual([113351, 117211, 115411, 115412]);
+    const limited = nearbyStops(stops, lat, lon, { radiusM: 700, limit: 2 });
+    expect(limited.results).toHaveLength(2);
+    expect(limited.total).toBe(4);
+  });
+
+  it("skips stops without coordinates", () => {
+    const blind = stops.map((s) => ({ ...s, lat: null, lon: null }));
+    expect(nearbyStops(blind, lat, lon, { radiusM: 5000, limit: 10 }).total).toBe(0);
   });
 });

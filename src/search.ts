@@ -1,4 +1,5 @@
 import type { Line, Stop } from "./iett/client.js";
+import { distanceMeters } from "./geo.js";
 import { normalize, tokens } from "./text.js";
 
 /**
@@ -65,4 +66,20 @@ export function findLines(lines: Line[], query: string, limit: number) {
     .sort((a, b) => b.score - a.score || a.line.code.localeCompare(b.line.code, "tr", { numeric: true }));
 
   return { exact: false, total: matches.length, results: matches.slice(0, limit).map((m) => m.line) };
+}
+
+export interface NearbyStop extends Stop {
+  distanceM: number;
+}
+
+/** Stops within `radiusM` meters of a point, nearest first. */
+export function nearbyStops(stops: Stop[], lat: number, lon: number, opts: { radiusM: number; limit: number }) {
+  const matches: NearbyStop[] = [];
+  for (const stop of stops) {
+    if (stop.lat == null || stop.lon == null) continue;
+    const d = distanceMeters(lat, lon, stop.lat, stop.lon);
+    if (d <= opts.radiusM) matches.push({ ...stop, distanceM: Math.round(d) });
+  }
+  matches.sort((a, b) => a.distanceM - b.distanceM);
+  return { total: matches.length, results: matches.slice(0, opts.limit) };
 }
