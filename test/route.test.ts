@@ -5,7 +5,8 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Geocoder } from "../src/geocode.js";
 import { IettClient, toNetwork, type LineStops } from "../src/iett/client.js";
 import { escapeXml } from "../src/iett/soap.js";
-import { findDirectRoutes, MIN_PER_STOP, minutesPerStop, PACE_RANGE, WALK_M_PER_MIN, type EndStop } from "../src/route.js";
+import { DEFAULT_HOP_KM, distanceClock, findDirectRoutes, MIN_PER_STOP, minutesPerKm, PACE_RANGE, routeKm, WALK_M_PER_MIN, type EndStop, type RideClock } from "../src/route.js";
+import { distanceMeters } from "../src/geo.js";
 import { clusterStops, createServer } from "../src/server.js";
 import { soapResponse } from "./helpers.js";
 
@@ -24,6 +25,8 @@ function line(code: string, dirs: Record<string, number[]>): LineStops {
   };
 }
 const ends = (...pairs: [number, number][]): EndStop[] => pairs.map(([code, walkM]) => ({ code, walkM }));
+/** A clock where each line takes its own fixed minutes per stop. */
+const perStop = (pace: (line: LineStops) => number): RideClock => (l, d) => d.stops.map((_, i) => i * pace(l));
 
 describe("findDirectRoutes", () => {
   it("only returns directions that reach the destination after the start", () => {
@@ -67,7 +70,7 @@ describe("findDirectRoutes", () => {
       fc.property(arb, ({ network, from, to }) => {
         const lines = network.map((n, i) => line(`L${i}`, n.d.length >= 2 ? { G: n.g, D: n.d } : { G: n.g }));
         const pace = new Map(lines.map((l, i) => [l.line, network[i]!.pace]));
-        const fast = findDirectRoutes(lines, ends(...from), ends(...to), 100, (l) => pace.get(l.line)!);
+        const fast = findDirectRoutes(lines, ends(...from), ends(...to), 100, perStop((l) => pace.get(l.line)!));
         const fw = new Map(from);
         const tw = new Map(to);
         for (const l of lines) {
@@ -92,35 +95,49 @@ describe("findDirectRoutes", () => {
   });
 });
 
-describe("minutesPerStop", () => {
-  it("spreads İETT's round-trip time over the hops of every direction", () => {
-    // 10 + 8 hops in a 36-minute round trip.
-    const l = line("L", { G: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], D: [11, 10, 9, 8, 7, 6, 5, 4, 3] });
-    expect(minutesPerStop(l, 36)).toBeCloseTo(2, 5);
+describe("ride clock", () => {
+  const at = (code: number, lat: number | null, lon: number | null) => ({ sequence: code, code, name: `S${code}`, district: null, lat, lon });
+  const dir = (stops: ReturnType<typeof at>[]) => ({ direction: "G", from: "a", to: "b", stops });
+
+  it("measures distance along the route, with a default hop where coordinates are missing", () => {
+    const d = dir([at(1, 41, 29), at(2, 41.01, 29), at(3, null, null), at(4, 41.02, 29)]);
+    const km = routeKm(d);
+    expect(km[0]).toBe(0);
+    expect(km[1]).toBeCloseTo(distanceMeters(41, 29, 41.01, 29) / 1000, 6);
+    expect(km[2]! - km[1]!).toBeCloseTo(DEFAULT_HOP_KM, 9);
+    expect(km[3]! - km[2]!).toBeCloseTo(DEFAULT_HOP_KM, 9);
   });
 
-  it("falls back when there is no trip time, and clamps odd ones", () => {
-    const l = line("L", { G: [1, 2, 3] });
-    expect(minutesPerStop(l, null)).toBe(MIN_PER_STOP);
-    expect(minutesPerStop(l, 0)).toBe(MIN_PER_STOP);
-    expect(minutesPerStop(l, 1000)).toBe(PACE_RANGE.max);
-    expect(minutesPerStop(l, 0.1)).toBe(PACE_RANGE.min);
+  it("spreads İETT's round-trip time over the length of every direction, clamped", () => {
+    // Two 10 km directions: 60 min round trip = 3 min/km.
+    const l = { line: "L", directions: [dir([at(1, 41, 29), at(2, 41 + 10 / 111.2, 29)]), { ...dir([at(2, 41 + 10 / 111.2, 29), at(1, 41, 29)]), direction: "D" }] };
+    expect(minutesPerKm(l, 60)).toBeCloseTo(3, 1);
+    expect(minutesPerKm(l, null)).toBeNull();
+    expect(minutesPerKm(l, 10_000)).toBe(PACE_RANGE.max);
+    expect(minutesPerKm(l, 1)).toBe(PACE_RANGE.min);
+  });
+
+  it("makes a far-apart express hop cost its distance, not one stop", () => {
+    // Two stops 40 km apart vs a local line with 10 stops over 4 km, both at 2.5 min/km.
+    const express = { line: "EXPRESS", directions: [dir([at(1, 41, 29), at(9, 41 + 40 / 111.2, 29)])] };
+    const local = { line: "LOCAL", directions: [dir(Array.from({ length: 10 }, (_, i) => at(i === 0 ? 1 : 100 + i, 41 + (i * 4) / 9 / 111.2, 29)))] };
+    const clock = distanceClock(() => 2.5);
+    expect(clock(express, express.directions[0]!).at(-1)).toBeCloseTo(100, 0);
+    expect(clock(local, local.directions[0]!).at(-1)).toBeCloseTo(10, 0);
   });
 });
 
 describe("findDirectRoutes with real paces", () => {
   it("ranks a faster line above a slower one with the same stops", () => {
     const network = [line("SLOW", { G: [1, 2, 3, 4] }), line("FAST", { G: [1, 5, 6, 4] })];
-    const pace = (l: { line: string }) => (l.line === "FAST" ? 1 : 4);
-    const routes = findDirectRoutes(network, ends([1, 0]), ends([4, 0]), 5, pace);
+    const routes = findDirectRoutes(network, ends([1, 0]), ends([4, 0]), 5, perStop((l) => (l.line === "FAST" ? 1 : 4)));
     expect(routes.map((r) => [r.line, r.rideMinutes])).toEqual([["FAST", 3], ["SLOW", 12]]);
   });
 
   it("can prefer a longer walk to a faster line", () => {
     // Walking 400 m (5 min) to an express beats a slow line from the door.
     const network = [line("LOCAL", { G: [1, 2, 3, 4, 9] }), line("EXPRESS", { G: [5, 9] })];
-    const pace = (l: { line: string }) => (l.line === "EXPRESS" ? 2 : 3);
-    const routes = findDirectRoutes(network, ends([1, 0], [5, 400]), ends([9, 0]), 1, pace);
+    const routes = findDirectRoutes(network, ends([1, 0], [5, 400]), ends([9, 0]), 1, perStop((l) => (l.line === "EXPRESS" ? 2 : 3)));
     expect(routes[0]!.line).toBe("EXPRESS");
   });
 });
@@ -199,7 +216,7 @@ function cityFetch(opts: CityOptions = {}) {
         soapResponse(op, allStops.map(([code, name, lat, lon]) => ({ SDURAKKODU: code, SDURAKADI: name, KOORDINAT: `POINT (${lon} ${lat})`, ILCEADI: "Test" }))),
       );
     }
-    // L1 runs 5 stop-to-stop hops in all (G 3, D 2) in a 15-minute round trip: 3 min a stop.
+    // L1's two directions are 3.06 km together; a 15-minute round trip is 4.9 min/km.
     if (op === "GetHat_json") return new Response(soapResponse(op, [{ SHATKODU: "L1", SHATADI: "YANYOL - BETA", SEFER_SURESI: 15 }]));
     if (op === "GetDuyurular_json") {
       return new Response(soapResponse(op, [{ HATKODU: "L1", HAT: "YANYOL - BETA", TIP: "Günlük", GUNCELLEME_SAATI: "Kayit Saati: 08:00", MESAJ: "ORTA DURAGI KAPALIDIR." }]));
@@ -265,10 +282,11 @@ describe("find_route", () => {
     const o = data.results[0];
     expect([o.direction, o.board.code, o.alight.code, o.stops]).toEqual(["G", 100001, 100003, 2]);
     expect(o.nextBus).toMatchObject({ vehicle: "T-1", stopsAway: 1 });
-    expect(text).toContain("Board at ALFA (stop 100001, 0 m walk), ride 2 stop(s) (about 6 min), get off at BETA (stop 100003, 0 m walk).");
-    expect(text).toContain("About 6 min walking and riding, plus the wait.");
-    expect(text).toContain("Next bus: T-1, 1 stop away, about 3 min");
-    expect(o).toMatchObject({ minutesPerStop: 3, rideMinutes: 6, walkMinutes: 0 });
+    // ALFA -> BETA is 1.11 km (about 5 min); the bus at YANYOL is 0.84 km before ALFA (about 4 min).
+    expect(text).toContain("Board at ALFA (stop 100001, 0 m walk), ride 2 stop(s) (about 5 min), get off at BETA (stop 100003, 0 m walk).");
+    expect(text).toContain("About 5 min walking and riding, plus the wait.");
+    expect(text).toContain("Next bus: T-1, 1 stop away, about 4 min");
+    expect(o).toMatchObject({ rideMinutes: 5, walkMinutes: 0 });
     expect(text).toContain("Notice: ORTA DURAGI KAPALIDIR.");
   });
 

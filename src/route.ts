@@ -6,26 +6,69 @@
  * buses going the wrong way, which a "both stops are on the line" check
  * would not.
  */
-import type { LineStop, LineStops } from "./iett/client.js";
+import type { LineDirection, LineStop, LineStops } from "./iett/client.js";
+import { distanceMeters } from "./geo.js";
 
 /** Walking speed, in meters per minute. */
 export const WALK_M_PER_MIN = 80;
-/** Time per stop on the bus when a line has no trip time to go on. */
+/** Minutes per stop for the simple per-stop clock (the default when nothing better is known). */
 export const MIN_PER_STOP = 1.5;
-/** Per-stop pace is clamped to this range, so one odd trip time can't produce absurd estimates. */
-export const PACE_RANGE = { min: 0.6, max: 6 } as const;
+/** Assumed hop length when a stop has no coordinates, in km (typical İETT stop spacing). */
+export const DEFAULT_HOP_KM = 0.45;
+/** Speed is clamped to this range, in minutes per km (60 to 7.5 km/h), so odd data can't produce absurd times. */
+export const PACE_RANGE = { min: 1, max: 8 } as const;
 
 /**
- * A line's typical minutes per stop. İETT's trip time (SEFER_SURESI) covers a
- * round trip: taken one way, 500T would need 4.5 h from Tuzla to Levent and the
- * median line would crawl at 12.5 km/h; as a round trip the median is ~25 km/h.
- * So divide by the stop-to-stop hops of every direction.
+ * Minutes from a direction's first stop to each of its stops, in travel order.
+ * The route search only ever subtracts two of these, so any consistent clock works.
  */
-export function minutesPerStop(line: LineStops, tripMinutes: number | null | undefined): number {
-  const hops = line.directions.reduce((n, d) => n + Math.max(0, d.stops.length - 1), 0);
-  if (!tripMinutes || tripMinutes <= 0 || hops === 0) return MIN_PER_STOP;
-  return Math.min(PACE_RANGE.max, Math.max(PACE_RANGE.min, tripMinutes / hops));
+export type RideClock = (line: LineStops, dir: LineDirection) => number[];
+
+/** Every stop takes the same time. Fine for tests; misleading for express lines with far-apart stops. */
+export const perStopClock =
+  (minutes = MIN_PER_STOP): RideClock =>
+  (_line, dir) =>
+    dir.stops.map((_, i) => i * minutes);
+
+const kmCache = new WeakMap<LineDirection, number[]>();
+
+/** Distance along a direction from its first stop to each stop, in km, stop to stop in straight lines. */
+export function routeKm(dir: LineDirection): number[] {
+  let km = kmCache.get(dir);
+  if (!km) {
+    km = [0];
+    for (let i = 1; i < dir.stops.length; i++) {
+      const a = dir.stops[i - 1]!;
+      const b = dir.stops[i]!;
+      const hop = a.lat != null && a.lon != null && b.lat != null && b.lon != null ? distanceMeters(a.lat, a.lon, b.lat, b.lon) / 1000 : DEFAULT_HOP_KM;
+      km.push(km[i - 1]! + hop);
+    }
+    kmCache.set(dir, km);
+  }
+  return km;
 }
+
+/**
+ * A line's typical minutes per km, or null without a trip time. İETT's trip
+ * time (SEFER_SURESI) covers a round trip: taken one way, 500T would need 4.5 h
+ * from Tuzla to Levent and the median line would crawl at 12.5 km/h; as a round
+ * trip the median is ~25 km/h. So divide by the length of every direction.
+ * Distance, not stop count: express lines (airport, intercity) have stops tens
+ * of km apart, and a per-stop pace makes those hops look like minutes.
+ */
+export function minutesPerKm(line: LineStops, tripMinutes: number | null | undefined): number | null {
+  const km = line.directions.reduce((sum, d) => sum + routeKm(d).at(-1)!, 0);
+  if (!tripMinutes || tripMinutes <= 0 || km <= 0) return null;
+  return Math.min(PACE_RANGE.max, Math.max(PACE_RANGE.min, tripMinutes / km));
+}
+
+/** Ride times from distance and each line's own pace. */
+export const distanceClock =
+  (pace: (line: LineStops) => number): RideClock =>
+  (line, dir) => {
+    const p = pace(line);
+    return routeKm(dir).map((km) => km * p);
+  };
 
 export interface EndStop {
   code: number;
@@ -42,8 +85,6 @@ export interface RouteOption {
   alight: LineStop & { walkM: number; stopNumber: number };
   stops: number;
   walkM: number;
-  /** This line's typical minutes per stop (see minutesPerStop). */
-  minutesPerStop: number;
   /** Estimated minutes on the bus. */
   rideMinutes: number;
   /** Estimated minutes walking, both ends together. */
@@ -65,17 +106,17 @@ export function findDirectRoutes(
   from: EndStop[],
   to: EndStop[],
   limit: number,
-  paceOf: (line: LineStops) => number = () => MIN_PER_STOP,
+  clock: RideClock = perStopClock(),
 ): RouteOption[] {
   const fromWalk = new Map(from.map((s) => [s.code, s.walkM]));
   const toWalk = new Map(to.map((s) => [s.code, s.walkM]));
   const best = new Map<string, Candidate>();
 
   for (const line of network) {
-    const pace = paceOf(line);
     for (const dir of line.directions) {
-      // One pass: cost(i, j) = walk(i) + walk(j) + pace * (j - i), with i < j.
-      // Keep the cheapest boarding stop seen so far, measured as walk(i) - pace * i.
+      const t = clock(line, dir);
+      // One pass: cost(i, j) = walk(i) + walk(j) + t[j] - t[i], with i < j.
+      // Keep the cheapest boarding stop seen so far, measured as walk(i) - t[i].
       let boardIndex = -1;
       let boardKey = Infinity;
       for (let j = 0; j < dir.stops.length; j++) {
@@ -85,7 +126,8 @@ export function findDirectRoutes(
           const board = dir.stops[boardIndex]!;
           const boardWalk = fromWalk.get(board.code)!;
           // Recompute from the pair itself rather than from boardKey, so equal trips score identically.
-          const score = walkMin(boardWalk) + walkMin(alightWalk) + pace * (j - boardIndex);
+          const ride = t[j]! - t[boardIndex]!;
+          const score = walkMin(boardWalk) + walkMin(alightWalk) + ride;
           const current = best.get(line.line);
           if (!current || score < current.rawScore) {
             best.set(line.line, {
@@ -96,8 +138,7 @@ export function findDirectRoutes(
               alight: { ...stop, walkM: alightWalk, stopNumber: j + 1 },
               stops: j - boardIndex,
               walkM: boardWalk + alightWalk,
-              minutesPerStop: Math.round(pace * 100) / 100,
-              rideMinutes: Math.max(1, Math.round(pace * (j - boardIndex))),
+              rideMinutes: Math.max(1, Math.round(ride)),
               walkMinutes: Math.round(walkMin(boardWalk + alightWalk)),
               score: Math.round(score * 10) / 10,
               rawScore: score,
@@ -107,7 +148,7 @@ export function findDirectRoutes(
         // Update the boarding candidate after using it, so boarding and alighting are different stops.
         const w = fromWalk.get(stop.code);
         if (w != null) {
-          const key = walkMin(w) - pace * j;
+          const key = walkMin(w) - t[j]!;
           if (key < boardKey) {
             boardKey = key;
             boardIndex = j;

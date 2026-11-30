@@ -1,6 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { IettClient, type Line, type LineDirection, type Stop } from "./iett/client.js";
+import { IettClient, type Line, type LineDirection, type LineStops, type Stop } from "./iett/client.js";
 import { IettError, RateLimitError } from "./iett/soap.js";
 import { arrivalsAtStop, placeBuses, STALE_AFTER_SECONDS, type PlacedBus } from "./live.js";
 import { istanbulClock, nextDeparturesWithCancellations, summarizeDay } from "./schedule.js";
@@ -9,7 +9,7 @@ import { directionsToward, findLines, nearbyStops, normalizeLineCode, resolveLin
 import { distanceMeters, isInIstanbul } from "./geo.js";
 import { GeocodeError, Geocoder, OSM_ATTRIBUTION } from "./geocode.js";
 import { normalize, tokens } from "./text.js";
-import { findDirectRoutes, minutesPerStop, WALK_M_PER_MIN, type RouteOption } from "./route.js";
+import { distanceClock, findDirectRoutes, minutesPerKm, PACE_RANGE, WALK_M_PER_MIN, type RouteOption } from "./route.js";
 import { VERSION } from "./version.js";
 
 export const SERVER_NAME = "iett";
@@ -123,6 +123,29 @@ function formatDirection(d: LineDirection): string {
     (s, i) => `  ${i + 1}. ${s.name} (stop code ${s.code}${s.district ? `, ${s.district}` : ""})`,
   );
   return `${describeRoute(d.from, d.to)} (${d.stops.length} stops):\n${stops.join("\n")}`;
+}
+
+const paceIndexes = new WeakMap<object, (line: LineStops) => number>();
+
+/**
+ * Each line's minutes per km from İETT's trip time, keyed by normalized code.
+ * Lines without one (often those missing from GetHat_json, like airport and
+ * express lines) use the median of the lines that have one. Cached per network.
+ */
+export function paceIndex(network: LineStops[], lines: Line[]): (line: LineStops) => number {
+  const cached = paceIndexes.get(network);
+  if (cached) return cached;
+  const trip = new Map(lines.map((l) => [normalizeLineCode(l.code), l.tripMinutes]));
+  const pace = new Map<string, number>();
+  for (const r of network) {
+    const p = minutesPerKm(r, trip.get(normalizeLineCode(r.line)));
+    if (p != null) pace.set(normalizeLineCode(r.line), p);
+  }
+  const known = [...pace.values()].sort((a, b) => a - b);
+  const fallback = known.length ? known[Math.floor(known.length / 2)]! : (PACE_RANGE.min + PACE_RANGE.max) / 2;
+  const fn = (r: LineStops) => pace.get(normalizeLineCode(r.line)) ?? fallback;
+  paceIndexes.set(network, fn);
+  return fn;
 }
 
 /**
@@ -571,10 +594,8 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
         }
 
         const toEnd = (list: TripEnd["stops"]) => list.map((s) => ({ code: s.code, walkM: s.distanceM }));
-        // Each line's own pace, from İETT's typical trip time; lines missing from the line list fall back.
-        const tripMinutes = new Map(lines.map((l) => [normalizeLineCode(l.code), l.tripMinutes]));
-        const paceOf = (r: (typeof network)[number]) => minutesPerStop(r, tripMinutes.get(normalizeLineCode(r.line)));
-        const options = findDirectRoutes(network, toEnd(start.end.stops), toEnd(end.end.stops), limit, paceOf);
+        const clock = distanceClock(paceIndex(network, lines));
+        const options = findDirectRoutes(network, toEnd(start.end.stops), toEnd(end.end.stops), limit, clock);
         if (!options.length) {
           return info(
             `${header}: no İETT line goes directly between stops within ${walk_m} m of each end. ` +
@@ -604,7 +625,10 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
                   .map((b) => ({ ...b, stopsAway: o.board.stopNumber - b.stopNumber! }))
                   .sort((a, b) => a.stopsAway - b.stopsAway)[0];
                 if (bus) {
-                  const etaMinutes = Math.round(bus.stopsAway * o.minutesPerStop);
+                  // Along the route, with the same clock as the ride.
+                  const route = routes.get(o.line)!;
+                  const t = clock(route, route.directions.find((d) => d.direction === o.direction)!);
+                  const etaMinutes = Math.round(t[o.board.stopNumber - 1]! - t[o.board.stopNumber - 1 - bus.stopsAway]!);
                   nextBus = { vehicle: bus.vehicle, stopsAway: bus.stopsAway, etaMinutes, ageSeconds: bus.ageSeconds, stale: bus.stale };
                 }
                 else liveNote = "no tracked bus heading to this stop right now";
