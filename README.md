@@ -9,6 +9,8 @@ An [MCP](https://modelcontextprotocol.io) server for **Istanbul public transport
 
 No API key needed. İETT's data is public.
 
+[![IETT Istanbul Buses MCP server](https://mcprush.com/badge/iett-istanbul-buses-mcp/card.svg)](https://mcprush.com/to/iett-istanbul-buses-mcp?ref=badge)
+
 ## Tools
 
 | Tool | What it does |
