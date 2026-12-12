@@ -2,14 +2,14 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { IettClient, type Line, type LineDirection, type LineStops, type Stop } from "./iett/client.js";
 import { IettError, RateLimitError } from "./iett/soap.js";
-import { arrivalsAtStop, placeBuses, STALE_AFTER_SECONDS, type PlacedBus } from "./live.js";
+import { arrivalsAtStop, placeBuses, withEta, STALE_AFTER_SECONDS, type PlacedBus } from "./live.js";
 import { istanbulClock, nextDeparturesWithCancellations, summarizeDay } from "./schedule.js";
 import type { DayType } from "./iett/client.js";
 import { directionsToward, findLines, nearbyStops, normalizeLineCode, resolveLine, routeEnds, searchStops, type TowardMatch } from "./search.js";
 import { distanceMeters, isInIstanbul } from "./geo.js";
 import { GeocodeError, Geocoder, OSM_ATTRIBUTION } from "./geocode.js";
 import { normalize, tokens } from "./text.js";
-import { distanceClock, findDirectRoutes, findTransferRoutes, minutesPerKm, PACE_RANGE, transferLinks, TRANSFER_PENALTY_MIN, TRANSFER_WALK_M, WALK_M_PER_MIN, type RouteOption, type TransferOption } from "./route.js";
+import { DEFAULT_MIN_PER_KM, distanceClock, findDirectRoutes, linesAtStop, findTransferRoutes, minutesPerKm, PACE_RANGE, transferLinks, TRANSFER_PENALTY_MIN, TRANSFER_WALK_M, WALK_M_PER_MIN, type RouteOption, type StopLine, type TransferOption } from "./route.js";
 
 /** A one-change route is shown next to direct buses only if it beats the best one by this much. */
 const FASTER_BY_MIN = 10;
@@ -46,6 +46,8 @@ async function safely(run: () => Promise<ToolResult>): Promise<ToolResult> {
   try {
     return await run();
   } catch (err) {
+    // Expected failures (İETT or OSM down, quota used up) are explained to the model; anything else is a bug worth a stack trace.
+    if (!(err instanceof IettError || err instanceof GeocodeError)) console.error("iett-mcp: unexpected error in a tool call:", err);
     const message =
       err instanceof RateLimitError
         ? err.message
@@ -108,6 +110,45 @@ function unknownLine(lines: Line[], input: string): ToolResult {
     line: input,
     found: false,
   });
+}
+
+/**
+ * The line a code names. İETT's line list (GetHat_json) misses some running
+ * lines (10B, some airport and express lines) that find_route can suggest from
+ * the all-routes data, so fall back to that if it's loaded, then to asking
+ * İETT for the code's stops. Returns the exact code to use with İETT.
+ */
+async function lookupLine(client: IettClient, lines: Line[], input: string): Promise<{ code: string; name: string } | undefined> {
+  const listed = resolveLine(lines, input);
+  if (listed) return listed;
+  const key = normalizeLineCode(input);
+  if (!key) return undefined;
+  const fromNetwork = client.loadedNetwork()?.find((r) => normalizeLineCode(r.line) === key);
+  if (fromNetwork?.directions.length) return { code: fromNetwork.line, name: routeName(fromNetwork) };
+  // Codes are uppercase ("10B", "78Ş"); try the input as typed too, in case of an odd code.
+  const trimmed = input.trim();
+  for (const code of new Set([trimmed.toLocaleUpperCase("tr-TR"), trimmed])) {
+    if (!/^[\p{L}\p{N}-]{1,12}$/u.test(code)) continue;
+    const route = await client.getLineStops(code);
+    if (route.directions.length) return { code, name: routeName(route) };
+  }
+  return undefined;
+}
+
+/**
+ * A line's stops, from its own request, or from the all-routes data if that
+ * request comes back empty and the all-routes data is loaded and has the line.
+ */
+async function routeFor(client: IettClient, code: string): Promise<LineStops> {
+  const own = await client.getLineStops(code);
+  if (own.directions.length) return own;
+  return client.loadedNetwork()?.find((r) => r.line === code && r.directions.length) ?? own;
+}
+
+/** "A - B" from a route's first direction, like İETT's line names. */
+function routeName(route: LineStops): string {
+  const d = route.directions[0]!;
+  return d.from === d.to ? d.from : `${d.from} - ${d.to}`;
 }
 
 /** "A → B", or "Loop from A" for loop lines that start and end at the same stop. */
@@ -341,8 +382,8 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
         if (total === 0) {
           return info(`No İETT stops within ${radius_m} m. Try a larger radius (up to 2000 m).`, { total, results });
         }
-        // Walking at ~80 m/min; straight-line distance underestimates real routes a little.
-        const lines = results.map((s) => `${formatStop(s)} | ${s.distanceM} m (~${Math.max(1, Math.round(s.distanceM / 80))} min walk)`);
+        // Straight-line distance underestimates real routes a little.
+        const lines = results.map((s) => `${formatStop(s)} | ${s.distanceM} m (~${Math.max(1, Math.round(s.distanceM / WALK_M_PER_MIN))} min walk)`);
         const more = total > results.length ? `\n(${total - results.length} more within ${radius_m} m.)` : "";
         return ok(`${total} stop(s) within ${radius_m} m, nearest first:\n${lines.join("\n")}${more}`, { total, results });
       }),
@@ -401,7 +442,18 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
     },
     ({ line, limit }) =>
       safely(async () => {
-        const { exact, total, results } = findLines(await client.getAllLines(), line, limit);
+        const all = await client.getAllLines();
+        const { exact, total, results } = findLines(all, line, limit);
+        // A running line missing from İETT's line list (e.g. 10B) still has a route. Look for one only when
+        // the input looks like a code or nothing else matched, so a name search doesn't cost an İETT request.
+        if (!exact && (total === 0 || /\d/.test(line))) {
+          const unlisted = await lookupLine(client, all, line);
+          if (unlisted) {
+            const l: Line = { code: unlisted.code, name: unlisted.name, fare: null, lengthKm: null, tripMinutes: null };
+            const note = "İETT's line list doesn't include this line, so its length, trip time and fare are unknown; the name is from its route.";
+            return ok(`Line ${l.code}:\n${formatLine(l)}\n(${note})`, { exact: true, total: 1, results: [l], note });
+          }
+        }
         if (total === 0) {
           return info(`No İETT line matches "${line}". Check the code (e.g. '500T') or try a place name from the route.`, {
             total,
@@ -436,10 +488,10 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
     ({ line, toward }) =>
       safely(async () => {
         const lines = await client.getAllLines();
-        const match = resolveLine(lines, line);
+        const match = await lookupLine(client, lines, line);
         if (!match) return unknownLine(lines, line);
 
-        const { directions } = await client.getLineStops(match.code);
+        const { directions } = await routeFor(client, match.code);
         if (directions.length === 0) {
           return info(`İETT has no stop data for line ${match.code} (${match.name}) right now.`, {
             line: match.code,
@@ -478,10 +530,10 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
     ({ line, stop_code }) =>
       safely(async () => {
         const lines = await client.getAllLines();
-        const match = resolveLine(lines, line);
+        const match = await lookupLine(client, lines, line);
         if (!match) return unknownLine(lines, line);
 
-        const [buses, route] = await Promise.all([client.getLiveBuses(match.code), client.getLineStops(match.code)]);
+        const [buses, route] = await Promise.all([client.getLiveBuses(match.code), routeFor(client, match.code)]);
         const title = `Line ${match.code} (${match.name})`;
         if (buses.length === 0) {
           return info(
@@ -521,7 +573,12 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
           );
         }
 
-        const text = arrivals
+        // Minutes from each bus to the stop, with the distance-based clock find_route uses.
+        const trip = lines.find((l) => l.code === match.code)?.tripMinutes;
+        const clock = distanceClock(() => minutesPerKm(route, trip) ?? DEFAULT_MIN_PER_KM);
+        const timed = withEta(arrivals, route, (dir) => clock(route, dir));
+
+        const text = timed
           .map((a) => {
             const where = a.stopNumbers.length > 1 ? `stops ${a.stopNumbers.join(" and ")}` : `stop ${a.stopNumber}`;
             const heading = a.stopNumbers.length > 1 && a.stopNumbers[0] === 1 ? `On the loop from ${a.to}` : `Toward ${a.to}`;
@@ -529,11 +586,56 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
             if (a.approaching.length === 0) return `${header}\n  - No tracked bus is on its way yet; the last ones have already passed.`;
             return `${header}\n` +
               a.approaching
-                .map((b) => `  - ${b.vehicle}: ${stopsAwayText(b.stopsAway)}${b.nearestStopName && b.stopsAway > 0 ? `, near ${b.nearestStopName}` : ""} (${formatAge(b.ageSeconds)})`)
+                .map((b) => {
+                  const eta = b.stopsAway > 0 ? `, about ${Math.max(1, b.etaMinutes)} min` : "";
+                  const near = b.nearestStopName && b.stopsAway > 0 ? `, near ${b.nearestStopName}` : "";
+                  return `  - ${b.vehicle}: ${stopsAwayText(b.stopsAway)}${eta}${near} (${formatAge(b.ageSeconds)})`;
+                })
                 .join("\n");
           })
           .join("\n\n");
-        return ok(`${title}\n\n${text}`, { line: match.code, stop: stop_code, arrivals });
+        const note = "Minutes are estimates from distance along the route and the line's typical trip time; traffic changes them.";
+        return ok(`${title}\n\n${text}\n\n(${note})`, { line: match.code, stop: stop_code, arrivals: timed, note });
+      }),
+  );
+
+  server.registerTool(
+    "get_stop_lines",
+    {
+      title: "List the İETT lines that serve a stop",
+      description:
+        "List every İETT bus line that stops at a given stop, with the direction each one is heading and where " +
+        "the stop falls on its route. Answers 'which buses stop here?'. Lines that end at this stop are listed " +
+        "separately, since you can't ride them onward from here. Take the stop code from search_stops or " +
+        "find_stops_near, then use get_live_buses with the same stop_code to see how close each line's next bus " +
+        "is. The first call downloads every route and can take about 20 seconds.",
+      inputSchema: {
+        stop_code: z.number().int().positive().describe("Stop code from search_stops, e.g. 113352"),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    ({ stop_code }) =>
+      safely(async () => {
+        const [network, stops, lines] = await Promise.all([client.getNetwork(), client.getAllStops(), client.getAllLines()]);
+        const names = new Map(lines.map((l) => [normalizeLineCode(l.code), l.name]));
+        const named = (s: StopLine) => ({ ...s, name: names.get(normalizeLineCode(s.line)) ?? null });
+        const found = linesAtStop(network, stop_code);
+        const departing = found.departing.map(named);
+        const ending = found.ending.map(named);
+        const stop = stops.find((s) => s.code === stop_code);
+        const stopName = stop?.name ?? network.flatMap((r) => r.directions).flatMap((d) => d.stops).find((s) => s.code === stop_code)?.name;
+        if (!departing.length && !ending.length) {
+          const what = stopName ? `No İETT line serves ${stopName} (stop ${stop_code}) right now.` : `There is no İETT stop with code ${stop_code}.`;
+          return info(`${what} Use search_stops or find_stops_near to find a stop code.`, { stop: stop_code, total: 0, lines: [], ending: [] });
+        }
+
+        const fmt = (s: (typeof departing)[number]) => `- ${s.line}${s.name ? ` (${s.name})` : ""}, toward ${s.toward} | stop ${s.stopNumber} of ${s.totalStops}`;
+        const lineCount = new Set(departing.map((s) => s.line)).size;
+        const where = `${stopName ?? "Stop"} (stop ${stop_code}${stop?.direction ? `, buses toward ${stop.direction}` : ""})`;
+        const parts = [`${where}: ${lineCount} line(s) depart from here.`];
+        if (departing.length) parts.push(departing.map(fmt).join("\n"));
+        if (ending.length) parts.push(`Ending here (no onward ride):\n${ending.map((s) => `- ${s.line}${s.name ? ` (${s.name})` : ""}`).join("\n")}`);
+        return ok(parts.join("\n\n"), { stop: stop_code, name: stopName ?? null, total: departing.length, lines: departing, ending });
       }),
   );
 
@@ -583,7 +685,7 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
         const apart = p && q ? Math.round(distanceMeters(p.lat, p.lon, q.lat, q.lon)) : null;
         if (apart != null && apart <= walk_m) {
           return info(
-            `${header}: the two places are about ${apart} m apart, within walking distance (~${Math.max(1, Math.round(apart / 80))} min). ` +
+            `${header}: the two places are about ${apart} m apart, within walking distance (~${Math.max(1, Math.round(apart / WALK_M_PER_MIN))} min). ` +
               "A bus isn't needed; if the user still wants one, try a smaller walk_m.",
             { ...ends, total: 0, distanceM: apart, results: [] },
           );
@@ -868,7 +970,7 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
     ({ line, day, toward, full, count }) =>
       safely(async () => {
         const lines = await client.getAllLines();
-        const match = resolveLine(lines, line);
+        const match = await lookupLine(client, lines, line);
         if (!match) return unknownLine(lines, line);
 
         // Today's cancellations are extra: never fail or hold up the timetable for them.
@@ -881,7 +983,7 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
             : Promise.resolve(null);
         const [{ departures }, route, announcements] = await Promise.all([
           client.getTimetable(match.code),
-          client.getLineStops(match.code),
+          routeFor(client, match.code),
           announcementsP,
         ]);
         const title = `Line ${match.code} (${match.name})`;

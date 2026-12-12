@@ -31,7 +31,7 @@ describe("MCP server", () => {
     const { client, close } = await connect(fakeIettFetch().fetch);
     cleanup = close;
     const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name).sort()).toEqual(["find_place", "find_route", "find_stops_near", "get_disruptions", "get_line_info", "get_line_stops", "get_live_buses", "get_timetable", "search_stops"]);
+    expect(tools.map((t) => t.name).sort()).toEqual(["find_place", "find_route", "find_stops_near", "get_disruptions", "get_line_info", "get_line_stops", "get_live_buses", "get_stop_lines", "get_timetable", "search_stops"]);
     expect(tools.every((t) => t.annotations?.readOnlyHint === true)).toBe(true);
   });
 
@@ -128,6 +128,59 @@ describe("MCP server", () => {
     expect((result.structuredContent as { directions: unknown[] }).directions).toHaveLength(2);
   });
 
+  it("finds lines missing from İETT's line list by asking for their stops", async () => {
+    // 10B runs but isn't in GetHat_json; İETT still answers DurakDetay_GYY for it (served here from the 25G fixture).
+    const base = fakeIettFetch();
+    const fetch10B = (async (url: string | URL | Request, init?: RequestInit) => {
+      if (String(init?.body).includes("<hat_kodu>10B</hat_kodu>")) {
+        return base.fetch(url, { ...init, body: String(init!.body).replace("10B", "25G") });
+      }
+      return base.fetch(url, init);
+    }) as typeof fetch;
+    const { client, close } = await connect(fetch10B);
+    cleanup = close;
+    const stops = await client.callTool({ name: "get_line_stops", arguments: { line: "10b" } });
+    expect(textOf(stops)).toContain("Line 10B (SARIYER - TAKSİM)");
+    const live = await client.callTool({ name: "get_live_buses", arguments: { line: "10B" } });
+    expect(live.isError).toBeFalsy();
+    expect(textOf(live)).toContain("Line 10B");
+  });
+
+  describe("get_stop_lines", () => {
+    /** The fake İETT, with the all-routes download answered from the 25G fixture. */
+    const withNetwork = () => {
+      const base = fakeIettFetch();
+      return (async (url: string | URL | Request, init?: RequestInit) =>
+        base.fetch(url, { ...init, body: String(init?.body).replace("<hat_kodu></hat_kodu>", "<hat_kodu>25G</hat_kodu>") })) as typeof fetch;
+    };
+
+    it("lists the lines leaving a stop, with their direction", async () => {
+      const { client, close } = await connect(withNetwork());
+      cleanup = close;
+      const result = await client.callTool({ name: "get_stop_lines", arguments: { stop_code: 113352 } });
+      expect(textOf(result)).toContain("1 line(s) depart from here.");
+      expect(textOf(result)).toContain("- 25G (SARIYER - TAKSİM), toward SARIYER | stop 5 of 6");
+      expect(result.structuredContent).toMatchObject({ stop: 113352, total: 1, ending: [] });
+    });
+
+    it("separates lines that end at the stop", async () => {
+      const { client, close } = await connect(withNetwork());
+      cleanup = close;
+      const result = await client.callTool({ name: "get_stop_lines", arguments: { stop_code: 117353 } });
+      const data = result.structuredContent as { lines: { toward: string }[]; ending: { line: string }[] };
+      expect(data.lines.map((l) => l.toward)).toEqual(["SARIYER"]);
+      expect(data.ending.map((l) => l.line)).toEqual(["25G"]);
+      expect(textOf(result)).toContain("Ending here (no onward ride):\n- 25G");
+    });
+
+    it("explains an unknown stop code", async () => {
+      const { client, close } = await connect(withNetwork());
+      cleanup = close;
+      const result = await client.callTool({ name: "get_stop_lines", arguments: { stop_code: 999999 } });
+      expect(textOf(result)).toContain("There is no İETT stop with code 999999.");
+    });
+  });
+
   it("get_line_stops suggests similar lines for an unknown code", async () => {
     const { client, close } = await connect(fakeIettFetch().fetch);
     cleanup = close;
@@ -158,7 +211,11 @@ describe("MCP server", () => {
     const text = textOf(result);
     expect(text).toContain("Toward SARIYER, at ZİNCİRLİKUYU (stop 5 on the route):");
     expect(text).toContain("  - A-102: at the stop now (updated 10s ago)");
-    expect(text).toContain("  - A-101: 2 stops away, near TRT İSTANBUL RADYOSU (updated 30s ago)");
+    // The fixture keeps only a few stops, so two of them span several km.
+    expect(text).toContain("  - A-101: 2 stops away, about 12 min, near TRT İSTANBUL RADYOSU (updated 30s ago)");
+    expect(text).toContain("Minutes are estimates");
+    const data = result.structuredContent as { arrivals: { approaching: { vehicle: string; etaMinutes: number }[] }[] };
+    expect(data.arrivals[0]!.approaching.map((b) => [b.vehicle, b.etaMinutes])).toEqual([["A-102", 0], ["A-101", 12]]);
   });
 
   it("get_live_buses says so when the line doesn't serve the stop", async () => {

@@ -452,6 +452,11 @@ export class IettClient {
     return this.network.value;
   }
 
+  /** The all-routes download if it has already loaded, without starting one. */
+  loadedNetwork(): LineStops[] | undefined {
+    return this.network?.loaded;
+  }
+
   /** Every current İETT announcement (trip cancellations, detours, closures). Cached for 5 minutes. */
   getAnnouncements(): Promise<Announcement[]> {
     this.announcements = this.cached(

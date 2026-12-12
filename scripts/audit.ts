@@ -102,6 +102,12 @@ for (const code of liveLines) {
     if (approaching !== placed) {
       fail(`get_live_buses ${code}/${dir.direction}: ${placed} buses on the route but ${approaching} heading to terminal ${terminal}`);
     }
+    // Arrival estimates: whole minutes, zero for a bus at the stop, and nothing absurd.
+    for (const bus of forDir?.approaching ?? []) {
+      const eta = bus.etaMinutes;
+      if (!Number.isInteger(eta) || eta < 0 || eta > 300) fail(`get_live_buses ${code}/${dir.direction}: ${bus.vehicle} has etaMinutes ${eta}`);
+      if (bus.stopsAway === 0 && eta !== 0) fail(`get_live_buses ${code}: ${bus.vehicle} is at the stop but etaMinutes is ${eta}`);
+    }
   }
   await pause();
 }
@@ -200,6 +206,44 @@ for (let i = 0; i < 60 && changeTrips < 12; i++) {
   await pause();
 }
 console.log(`Checked ${changeOptions} one-change options across ${changeTrips} trips`);
+
+// 7. Lines that run but are missing from İETT's line list must still work in the per-line tools.
+const unlistedLines = network.filter((r) => !lineSet.has(normalizeLineCode(r.line)) && r.directions.length);
+note("route-only lines (not in GetHat_json)", `${unlistedLines.length}: ${unlistedLines.slice(0, 15).map((r) => r.line).join(", ")}`);
+for (const r of [...unlistedLines].sort(() => random() - 0.5).slice(0, 12)) {
+  const st = await callFull("get_line_stops", { line: r.line.toLocaleLowerCase("tr-TR") });
+  if (st.data.line !== r.line) fail(`get_line_stops ${r.line}: resolved to ${st.data.line ?? "nothing"}: ${st.text.slice(0, 120)}`);
+  const li = await callFull("get_line_info", { line: r.line });
+  if (!li.text.startsWith(`Line ${r.line}:`)) fail(`get_line_info ${r.line}: ${li.text.slice(0, 120)}`);
+  const tt = await callFull("get_timetable", { line: r.line });
+  if (/no İETT line with code/.test(tt.text)) fail(`get_timetable ${r.line}: line not found`);
+  if (/İETT has no timetable/.test(tt.text)) note("route-only line without timetable", r.line);
+  await pause();
+}
+console.log(`Checked ${Math.min(12, unlistedLines.length)} of ${unlistedLines.length} lines missing from İETT's line list`);
+
+// 8. get_stop_lines must list every line direction through a stop, at the right position.
+let stopChecks = 0;
+for (let i = 0; i < 40; i++) {
+  const r = network[Math.floor(random() * network.length)]!;
+  const dir = r.directions[Math.floor(random() * r.directions.length)];
+  if (!dir?.stops.length) continue;
+  const code = dir.stops[Math.floor(random() * dir.stops.length)]!.code;
+  const { data } = await callFull("get_stop_lines", { stop_code: code });
+  const listed = [...(data.lines ?? []), ...(data.ending ?? [])];
+  const expected = network.flatMap((x) => x.directions.filter((d) => d.stops.some((s) => s.code === code)).map((d) => ({ line: x.line, d })));
+  if (listed.length !== expected.length) fail(`get_stop_lines ${code}: ${listed.length} directions listed, ${expected.length} pass the stop`);
+  for (const { line, d } of expected) {
+    const first = d.stops.findIndex((s) => s.code === code);
+    const entry = listed.find((e: any) => e.line === line && e.direction === d.direction);
+    if (!entry) { fail(`get_stop_lines ${code}: ${line}/${d.direction} missing`); continue; }
+    if (entry.stopNumber !== first + 1) fail(`get_stop_lines ${code}: ${line} at stop ${entry.stopNumber}, route says ${first + 1}`);
+    const ends = first === d.stops.length - 1;
+    if (ends !== (data.ending ?? []).includes(entry)) fail(`get_stop_lines ${code}: ${line}/${d.direction} ending=${!ends}, expected ${ends}`);
+  }
+  stopChecks++;
+}
+console.log(`Checked get_stop_lines at ${stopChecks} stops`);
 
 for (const [kind, items] of notes) console.log(`note: ${kind} (${items.length}): ${items.slice(0, 10).join(", ")}`);
 await mcp.close();

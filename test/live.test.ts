@@ -1,6 +1,7 @@
+import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { IettClient, toLiveBus } from "../src/iett/client.js";
-import { arrivalsAtStop, placeBuses } from "../src/live.js";
+import { arrivalsAtStop, placeBuses, withEta } from "../src/live.js";
 import type { LineStops, LiveBus } from "../src/iett/client.js";
 import { fakeIettFetch, rawLive25G } from "./helpers.js";
 
@@ -115,5 +116,84 @@ describe("arrivalsAtStop on a loop line", () => {
   it("reports buses it can't match at all instead of dropping them", () => {
     const lost = { ...bus("lost", 999), direction: null };
     expect(placeBuses([lost], loop, NOW).unmatched.map((b) => b.vehicle)).toEqual(["lost"]);
+  });
+});
+
+describe("position age", () => {
+  it("never goes negative when İETT's clock runs ahead of ours", () => {
+    const ahead = { ...buses[0]!, updatedAt: "2026-11-30T15:56:00+03:00" }; // a minute after NOW
+    const [placed] = placeBuses([ahead], route, NOW).directions.flatMap((d) => d.buses);
+    expect(placed!.ageSeconds).toBe(0);
+    expect(placed!.stale).toBe(false);
+  });
+});
+
+describe("withEta", () => {
+  /** One direction G over the given stop codes, without coordinates. */
+  const routeOf = (codes: number[]): LineStops => ({
+    line: "L",
+    directions: [{
+      direction: "G",
+      from: `S${codes[0]}`,
+      to: `S${codes.at(-1)}`,
+      stops: codes.map((code, i) => ({ sequence: i + 1, code, name: `S${code}`, district: null, lat: null, lon: null })),
+    }],
+  });
+  const busAt = (vehicle: string, stop: number): LiveBus => ({
+    vehicle, line: "L", direction: "G", destination: null, lat: null, lon: null, nearestStopCode: stop, updatedAt: null,
+  });
+
+  it("measures each bus's time to the stop along the route", () => {
+    const r = routeOf([1, 2, 3, 4, 5]);
+    // Uneven clock: the hop from stop 3 to 4 is slow.
+    const t = [0, 2, 4, 14, 16];
+    const [a] = withEta(arrivalsAtStop([busAt("x", 1), busAt("y", 3), busAt("z", 5)], r, 5, NOW), r, () => t);
+    expect(a!.approaching.map((b) => [b.vehicle, b.stopsAway, b.etaMinutes])).toEqual([["z", 0, 0], ["y", 2, 12], ["x", 4, 16]]);
+  });
+
+  it("times a bus on a loop to the next time it reaches the terminal, not the first", () => {
+    const r = routeOf([100, 101, 102, 103, 100]);
+    const [a] = withEta(arrivalsAtStop([busAt("at-C", 102), busAt("at-A", 100)], r, 100, NOW), r, () => [0, 3, 6, 9, 12]);
+    expect(a!.approaching.map((b) => [b.vehicle, b.etaMinutes])).toEqual([["at-A", 0], ["at-C", 6]]);
+  });
+
+  it("rounds to whole minutes and never goes below zero", () => {
+    const r = routeOf([1, 2, 3]);
+    const [a] = withEta(arrivalsAtStop([busAt("x", 1)], r, 3, NOW), r, () => [0, 0.2, 0.4]);
+    expect(a!.approaching[0]!.etaMinutes).toBe(0);
+    // A clock that runs backwards (bad data) still can't give a negative time.
+    const [b] = withEta(arrivalsAtStop([busAt("x", 1)], r, 3, NOW), r, () => [5, 3, 1]);
+    expect(b!.approaching[0]!.etaMinutes).toBe(0);
+  });
+
+  it("keeps the arrivals' other fields and leaves directions with no buses empty", () => {
+    const r = routeOf([1, 2, 3]);
+    const arrivals = arrivalsAtStop([], r, 2, NOW);
+    expect(withEta(arrivals, r, () => [0, 1, 2])).toEqual(arrivals);
+  });
+
+  it("matches a brute-force time for any route, buses and clock", () => {
+    const codes = fc.array(fc.integer({ min: 1, max: 8 }), { minLength: 2, maxLength: 15 });
+    fc.assert(
+      fc.property(codes, fc.array(fc.integer({ min: 1, max: 8 }), { maxLength: 10 }), fc.integer({ min: 1, max: 8 }),
+        fc.array(fc.double({ min: 0, max: 10, noNaN: true }), { minLength: 15, maxLength: 15 }),
+        (stops, busStops, target, hops) => {
+          const r = routeOf(stops);
+          // A non-decreasing clock from random hop times.
+          const t = stops.map((_, i) => hops.slice(0, i).reduce((x, y) => x + y, 0));
+          const timed = withEta(arrivalsAtStop(busStops.map((c, i) => busAt(`b${i}`, c)), r, target, NOW), r, () => t);
+          if (!stops.includes(target)) {
+            expect(timed).toEqual([]);
+            return;
+          }
+          for (const b of timed[0]!.approaching) {
+            const at = stops.indexOf(b.nearestStopCode!); // a bus is placed at its stop's first appearance
+            const next = stops.findIndex((c, i) => i >= at && c === target);
+            expect(b.stopsAway).toBe(next - at);
+            expect(b.etaMinutes).toBe(Math.max(0, Math.round(t[next]! - t[at]!)));
+            if (b.stopsAway === 0) expect(b.etaMinutes).toBe(0);
+          }
+        }),
+    );
   });
 });

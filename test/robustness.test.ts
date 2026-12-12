@@ -85,6 +85,8 @@ describe("hostile and malformed arguments", () => {
     ["get_line_stops", { line: ["25G"] }],
     ["get_live_buses", { line: "25G", stop_code: "113352" }],
     ["get_live_buses", { line: "25G", stop_code: -5 }],
+    ["get_stop_lines", { stop_code: "113352" }],
+    ["get_stop_lines", {}],
     ["find_stops_near", { latitude: "41", longitude: 29 }],
     ["find_stops_near", { latitude: 91, longitude: 29 }],
     ["find_stops_near", { latitude: 41, longitude: 29, radius_m: 1e7 }],

@@ -129,3 +129,31 @@ export function arrivalsAtStop(buses: LiveBus[], route: LineStops, stopCode: num
     ];
   });
 }
+
+export interface TimedBus extends ApproachingBus {
+  /** Estimated minutes until the bus reaches the stop, from the ride clock; 0 when it's there. */
+  etaMinutes: number;
+}
+
+export interface TimedArrivals extends Omit<StopArrivals, "approaching"> {
+  approaching: TimedBus[];
+}
+
+/**
+ * Add an estimated time to each approaching bus: the clock's minutes from the
+ * bus's stop to the occurrence of the target it's heading for.
+ * `minutesAlong(dir)` gives minutes from the direction's first stop to each stop.
+ */
+export function withEta(arrivals: StopArrivals[], route: LineStops, minutesAlong: (dir: LineDirection) => number[]): TimedArrivals[] {
+  return arrivals.map((a) => {
+    const dir = route.directions.find((d) => d.direction === a.direction)!;
+    const t = minutesAlong(dir);
+    return {
+      ...a,
+      approaching: a.approaching.map((b) => {
+        const at = b.stopNumber! - 1;
+        return { ...b, etaMinutes: Math.max(0, Math.round(t[at + b.stopsAway]! - t[at]!)) };
+      }),
+    };
+  });
+}

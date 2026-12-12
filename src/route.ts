@@ -17,6 +17,8 @@ export const MIN_PER_STOP = 1.5;
 export const DEFAULT_HOP_KM = 0.45;
 /** Speed is clamped to this range, in minutes per km (60 to 7.5 km/h), so odd data can't produce absurd times. */
 export const PACE_RANGE = { min: 1, max: 8 } as const;
+/** Pace for a line with no trip time in İETT's data: ~25 km/h, about the median line's round-trip speed. */
+export const DEFAULT_MIN_PER_KM = 2.4;
 
 /**
  * Minutes from a direction's first stop to each of its stops, in travel order.
@@ -425,4 +427,36 @@ export function transferLinks(network: LineStops[]): (code: number) => EndStop[]
   }
   const index = links;
   return (code) => index.get(code) ?? [{ code, walkM: 0 }];
+}
+
+/** A line direction that passes a stop. */
+export interface StopLine {
+  line: string;
+  direction: string;
+  /** Final stop of the direction. */
+  toward: string;
+  /** 1-based position of the stop's first appearance on the direction. */
+  stopNumber: number;
+  totalStops: number;
+}
+
+/**
+ * Every line direction passing `stopCode`, split into those you can ride
+ * onward from the stop and those that end there. A stop that appears more than
+ * once (a loop's terminal, a route doubling back) counts at its first
+ * appearance, so a loop starting and ending there still departs.
+ */
+export function linesAtStop(network: LineStops[], stopCode: number): { departing: StopLine[]; ending: StopLine[] } {
+  const departing: StopLine[] = [];
+  const ending: StopLine[] = [];
+  for (const route of network) {
+    for (const dir of route.directions) {
+      const index = dir.stops.findIndex((s) => s.code === stopCode);
+      if (index < 0) continue;
+      const entry = { line: route.line, direction: dir.direction, toward: dir.to, stopNumber: index + 1, totalStops: dir.stops.length };
+      (index === dir.stops.length - 1 ? ending : departing).push(entry);
+    }
+  }
+  const order = (a: StopLine, b: StopLine) => a.line.localeCompare(b.line, "tr", { numeric: true }) || a.direction.localeCompare(b.direction);
+  return { departing: departing.sort(order), ending: ending.sort(order) };
 }

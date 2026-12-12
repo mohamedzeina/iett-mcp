@@ -5,7 +5,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Geocoder } from "../src/geocode.js";
 import { IettClient, toNetwork, type LineStops } from "../src/iett/client.js";
 import { escapeXml } from "../src/iett/soap.js";
-import { DEFAULT_HOP_KM, distanceClock, findDirectRoutes, findTransferRoutes, MIN_PER_STOP, minutesPerKm, PACE_RANGE, routeKm, TRANSFER_PENALTY_MIN, transferLinks, WALK_M_PER_MIN, type EndStop, type RideClock } from "../src/route.js";
+import { DEFAULT_HOP_KM, distanceClock, findDirectRoutes, findTransferRoutes, linesAtStop, MIN_PER_STOP, minutesPerKm, PACE_RANGE, routeKm, TRANSFER_PENALTY_MIN, transferLinks, WALK_M_PER_MIN, type EndStop, type RideClock } from "../src/route.js";
 import { distanceMeters } from "../src/geo.js";
 import { clusterStops, createServer } from "../src/server.js";
 import { soapResponse } from "./helpers.js";
@@ -571,3 +571,68 @@ describe("find_route", () => {
   });
 });
 
+
+describe("linesAtStop", () => {
+  it("lists every direction through the stop, with its position", () => {
+    const network = [line("25G", { G: [1, 2, 3], D: [3, 2, 1] }), line("29", { G: [7, 2, 8, 9] })];
+    const { departing, ending } = linesAtStop(network, 2);
+    expect(departing.map((s) => [s.line, s.direction, s.toward, s.stopNumber, s.totalStops])).toEqual([
+      ["25G", "D", "S1", 2, 3],
+      ["25G", "G", "S3", 2, 3],
+      ["29", "G", "S9", 2, 4],
+    ]);
+    expect(ending).toEqual([]);
+  });
+
+  it("puts directions that end at the stop apart from those leaving it", () => {
+    const { departing, ending } = linesAtStop([line("A", { G: [1, 2, 3], D: [3, 2, 1] })], 3);
+    expect(departing.map((s) => `${s.line}:${s.direction}`)).toEqual(["A:D"]);
+    expect(ending.map((s) => `${s.line}:${s.direction}:${s.stopNumber}`)).toEqual(["A:G:3"]);
+  });
+
+  it("counts a loop's terminal as a departure, and a stop passed twice at its first appearance", () => {
+    const loop = line("LOOP", { G: [5, 6, 7, 5] });
+    const back = line("BACK", { G: [1, 5, 2, 5] }); // passes 5 mid-route, then ends there
+    const { departing, ending } = linesAtStop([loop, back], 5);
+    expect(departing.map((s) => [s.line, s.stopNumber])).toEqual([["BACK", 2], ["LOOP", 1]]);
+    expect(ending).toEqual([]);
+  });
+
+  it("treats a one-stop direction as ending there", () => {
+    const { departing, ending } = linesAtStop([line("ONE", { G: [4] })], 4);
+    expect([departing.length, ending.length]).toEqual([0, 1]);
+  });
+
+  it("sorts lines the way people read codes (2 before 10, 10 before 10B)", () => {
+    const network = ["10B", "2", "E-10", "10", "500T", "15F"].map((c) => line(c, { G: [1, 2] }));
+    expect(linesAtStop(network, 1).departing.map((s) => s.line)).toEqual(["2", "10", "10B", "15F", "500T", "E-10"]);
+  });
+
+  it("returns nothing for a stop no line passes", () => {
+    expect(linesAtStop([line("A", { G: [1, 2] })], 3)).toEqual({ departing: [], ending: [] });
+  });
+
+  it("matches a brute-force check on any network", () => {
+    const dirs = fc.array(fc.integer({ min: 1, max: 6 }), { minLength: 1, maxLength: 8 });
+    const network = fc.uniqueArray(fc.string({ unit: fc.constantFrom(..."0123456789ABŞ"), minLength: 1, maxLength: 4 }), { maxLength: 6 }).chain((codes) =>
+      fc.tuple(...codes.map((c) => fc.tuple(dirs, fc.option(dirs, { nil: undefined })).map(([g, d]) => line(c, d ? { G: g, D: d } : { G: g })))),
+    );
+    fc.assert(
+      fc.property(network, fc.integer({ min: 1, max: 6 }), (net, code) => {
+        const { departing, ending } = linesAtStop(net, code);
+        const listed = [...departing, ...ending].map((s) => `${s.line}/${s.direction}`).sort();
+        const expected = net.flatMap((r) => r.directions.filter((d) => d.stops.some((s) => s.code === code)).map((d) => `${r.line}/${d.direction}`)).sort();
+        expect(listed).toEqual(expected); // every direction through the stop, exactly once
+        for (const s of [...departing, ...ending]) {
+          const d = net.find((r) => r.line === s.line)!.directions.find((x) => x.direction === s.direction)!;
+          const codes = d.stops.map((x) => x.code);
+          expect(s.stopNumber).toBe(codes.indexOf(code) + 1);
+          expect(s.totalStops).toBe(codes.length);
+          expect(s.toward).toBe(d.to);
+          // You can ride on from it iff it appears before the last stop.
+          expect(departing.includes(s)).toBe(codes.indexOf(code) < codes.length - 1);
+        }
+      }),
+    );
+  });
+});
