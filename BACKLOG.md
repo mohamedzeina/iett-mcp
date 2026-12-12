@@ -36,4 +36,4 @@ Tick items off as they land.
 ## Found while testing
 
 - [x] **Lines that only appear in the all-routes data.** 321 of them; none has a timetable (all 40 sampled listed lines do), and 15 sampled had no buses out at 22:30 on a Saturday when busy listed lines did. A few do run: İETT posts detours for 10B, 16, 19SB, 39D, 49Z. `find_route` now flags options on them and ranks them 15 min lower, unless İETT announced something for the line today; on real trips that's ~20% of options.
-- [ ] **Bayram dates for 2028** in `BAYRAMS` (`src/schedule.ts`) once Diyanet publishes them; the table covers 2026–2027.
+- [ ] **Bayram dates for 2028** in `BAYRAMS` (`src/schedule.ts`) once Diyanet publishes them (not out as of Dec 2026; usually in the second half of the year before). The table covers 2026–2027; `npm run audit` reminds you from 2027 on.

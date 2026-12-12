@@ -10,6 +10,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { distanceMeters, isInIstanbul } from "../src/geo.js";
 import { IettClient } from "../src/iett/client.js";
+import { HOLIDAYS_KNOWN_UNTIL } from "../src/schedule.js";
 import { normalizeLineCode } from "../src/search.js";
 import { createServer } from "../src/server.js";
 
@@ -274,6 +275,11 @@ for (let i = 0; i < 40; i++) {
   stopChecks++;
 }
 console.log(`Checked get_stop_lines at ${stopChecks} stops`);
+
+// Bayram dates are listed year by year; remind before the table runs out.
+if (new Date().getFullYear() >= HOLIDAYS_KNOWN_UNTIL) {
+  note("bayram dates", `listed only through ${HOLIDAYS_KNOWN_UNTIL}: add ${HOLIDAYS_KNOWN_UNTIL + 1} from Diyanet's calendar to BAYRAMS in src/schedule.ts`);
+}
 
 for (const [kind, items] of notes) console.log(`note: ${kind} (${items.length}): ${items.slice(0, 10).join(", ")}`);
 await mcp.close();
