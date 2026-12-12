@@ -109,6 +109,8 @@ const directOption = z.looseObject({
   walkMinutes: n,
   score: n,
   everyMinutes: nullable(n),
+  /** Not in İETT's line list and not announced today: may not be running. */
+  unverified: z.boolean(),
   nextBus,
   liveNote: nullable(s),
   disruptions,
@@ -124,6 +126,7 @@ const leg = z.looseObject({
   stops: n,
   rideMinutes: n,
   everyMinutes: nullable(n),
+  unverified: z.boolean(),
   nextBus,
   liveNote: nullable(s),
   disruptions,

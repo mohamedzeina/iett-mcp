@@ -176,9 +176,12 @@ for (let i = 0; i < 30; i++) {
     continue;
   }
   if (!data.total) fail(`find_route: nothing found between ${a.name} and ${b.name}, though ${line.line} connects them`);
-  for (const o of data.results ?? []) {
+  // Options with a change are checked in section 6; they show up here when the connecting line is unlisted.
+  for (const o of (data.results ?? []).filter((r: any) => r.changes === 0)) {
     routeChecks++;
     if (o.everyMinutes != null) note("route frequency", `${o.line}:${o.everyMinutes}m`);
+    if (o.unverified) note("route option on a line not in İETT's list (flagged)", o.line);
+    if (o.unverified && lineSet.has(normalizeLineCode(o.line))) fail(`find_route ${o.line}: flagged, but it's in İETT's line list`);
     if (o.everyMinutes != null && (!Number.isInteger(o.everyMinutes) || o.everyMinutes < 1 || o.everyMinutes > 120))
       fail(`find_route ${o.line}: runs every ${o.everyMinutes} min`);
     const d = byLine.get(o.line)?.directions.find((x) => x.direction === o.direction);

@@ -16,6 +16,17 @@ import { MAX_TEXT, type ToolContext, formatAge, info, ok, safely, stopsAwayText,
 /** A one-change route is shown next to direct buses only if it beats the best one by this much. */
 const FASTER_BY_MIN = 10;
 const FASTER_RATIO = 0.75;
+/**
+ * Added to the ranking of an option using a line missing from İETT's line list.
+ * None of those (321 in Dec 2026) has a timetable, and a sample had no buses out
+ * when listed lines did, so many may not run; a few do (İETT posts detours for
+ * them). They're kept, flagged, and shown only when nothing listed is close.
+ */
+export const UNLISTED_PENALTY_MIN = 15;
+const UNVERIFIED = (line: string) =>
+  `Note: ${line} isn't in İETT's line list and has no timetable, so it may not be running. Check get_live_buses or get_disruptions for it before relying on it.`;
+/** Extra candidates to fetch, so demoted options can be replaced by listed ones. */
+const SPARE = 10;
 
 const paceIndexes = new WeakMap<object, (line: LineStops) => number>();
 
@@ -207,7 +218,7 @@ export function registerFindRoute(server: McpServer, ctx: ToolContext): void {
 
         const toEnd = (list: TripEnd["stops"]) => list.map((s) => ({ code: s.code, walkM: s.distanceM }));
         const clock = distanceClock(paceIndex(network, lines));
-        const options = findDirectRoutes(network, toEnd(start.end.stops), toEnd(end.end.stops), limit, clock);
+        const options = findDirectRoutes(network, toEnd(start.end.stops), toEnd(end.end.stops), limit + SPARE, clock);
 
         const names = new Map(lines.map((l) => [normalizeLineCode(l.code), l.name]));
         const routes = new Map(network.map((r) => [r.line, r]));
@@ -252,15 +263,23 @@ export function registerFindRoute(server: McpServer, ctx: ToolContext): void {
         ];
         const estimate = "Minutes are estimates from each line's typical trip time in İETT's data; traffic changes them.";
 
+        // A line is unverified when İETT's line list lacks it and nothing announced today shows it running.
+        const listed = new Set(lines.map((l) => normalizeLineCode(l.code)));
+        const announced = new Set((announcements ?? []).map((a) => normalizeLineCode(a.line)));
+        const unverified = (code: string) => !listed.has(normalizeLineCode(code)) && !announced.has(normalizeLineCode(code));
+        const rankDirect = (o: RouteOption) => o.score + (unverified(o.line) ? UNLISTED_PENALTY_MIN : 0);
+        const rankChange = (t: TransferOption) => t.score + (t.legs.some((l) => unverified(l.line)) ? UNLISTED_PENALTY_MIN : 0);
+
         // Nothing slower than just walking the whole way.
         const walkAll = apart != null ? apart / WALK_M_PER_MIN : Infinity;
-        const direct = options.filter((o) => o.score < walkAll);
+        const direct = options.filter((o) => o.score < walkAll).sort((a, b) => rankDirect(a) - rankDirect(b));
         // One change of bus: offered when there's no direct bus, or when it's clearly faster than the best one.
-        const allChanges = findTransferRoutes(network, toEnd(start.end.stops), toEnd(end.end.stops), limit, clock, transferLinks(network))
-          .filter((t) => t.score < walkAll);
-        const bestDirect = direct[0]?.score ?? Infinity;
+        const allChanges = findTransferRoutes(network, toEnd(start.end.stops), toEnd(end.end.stops), limit + SPARE, clock, transferLinks(network))
+          .filter((t) => t.score < walkAll)
+          .sort((a, b) => rankChange(a) - rankChange(b));
+        const bestDirect = direct.length ? rankDirect(direct[0]!) : Infinity;
         const changes = direct.length
-          ? allChanges.filter((t) => t.score + FASTER_BY_MIN <= bestDirect && t.score <= bestDirect * FASTER_RATIO).slice(0, 2)
+          ? allChanges.filter((t) => rankChange(t) + FASTER_BY_MIN <= bestDirect && rankChange(t) <= bestDirect * FASTER_RATIO).slice(0, 2)
           : allChanges;
 
         if (!direct.length && !changes.length) {
@@ -282,7 +301,7 @@ export function registerFindRoute(server: McpServer, ctx: ToolContext): void {
           ...direct.map((o) => ({ kind: "direct" as const, o })),
           ...changes.map((t) => ({ kind: "change" as const, t })),
         ]
-          .sort((a, b) => (a.kind === "direct" ? a.o.score : a.t.score) - (b.kind === "direct" ? b.o.score : b.t.score))
+          .sort((a, b) => (a.kind === "direct" ? rankDirect(a.o) : rankChange(a.t)) - (b.kind === "direct" ? rankDirect(b.o) : rankChange(b.t)))
           .slice(0, limit);
 
         // How often each bus runs, from its timetable. Extra like disruptions: never fail or hold up the route for it.
@@ -304,7 +323,7 @@ export function registerFindRoute(server: McpServer, ctx: ToolContext): void {
             if (item.kind === "direct") {
               const o = item.o;
               const lv = i < live ? await liveFor(o.line, o.direction, o.board) : { nextBus: null, liveNote: null };
-              return { changes: 0 as const, ...o, name: nameOf(o.line), everyMinutes: everyFor(o.line, o.direction), ...lv, disruptions: disruptionsFor(o.line) };
+              return { changes: 0 as const, ...o, name: nameOf(o.line), unverified: unverified(o.line), everyMinutes: everyFor(o.line, o.direction), ...lv, disruptions: disruptionsFor(o.line) };
             }
             const [a, b] = item.t.legs;
             const lv = i < live ? await liveFor(a.line, a.direction, a.board) : { nextBus: null, liveNote: null };
@@ -314,9 +333,9 @@ export function registerFindRoute(server: McpServer, ctx: ToolContext): void {
               changes: 1 as const,
               ...item.t,
               legs: [
-                { ...a, name: nameOf(a.line), everyMinutes: everyFor(a.line, a.direction), disruptions: disruptionsFor(a.line), ...lv },
+                { ...a, name: nameOf(a.line), unverified: unverified(a.line), everyMinutes: everyFor(a.line, a.direction), disruptions: disruptionsFor(a.line), ...lv },
                 // Live data only for the first bus: the second one's arrival depends on the first.
-                { ...b, name: nameOf(b.line), everyMinutes: everyFor(b.line, b.direction, reachChange), disruptions: disruptionsFor(b.line), nextBus: null, liveNote: null },
+                { ...b, name: nameOf(b.line), unverified: unverified(b.line), everyMinutes: everyFor(b.line, b.direction, reachChange), disruptions: disruptionsFor(b.line), nextBus: null, liveNote: null },
               ],
             };
           }),
@@ -335,6 +354,7 @@ export function registerFindRoute(server: McpServer, ctx: ToolContext): void {
             if (r.nextBus) parts.push(`   Next bus: ${nextBusText(r.nextBus)}.`);
             else if (r.liveNote) parts.push(`   Live: ${r.liveNote}.`);
             if (r.everyMinutes != null) parts.push(`   Runs about every ${r.everyMinutes} min at this hour.`);
+            if (r.unverified) parts.push(`   ${UNVERIFIED(r.line)}`);
             parts.push(...disruptionLines(r.line, r.disruptions));
             return parts.join("\n");
           }
@@ -352,6 +372,7 @@ export function registerFindRoute(server: McpServer, ctx: ToolContext): void {
           else if (a.liveNote) parts.push(`   Live (${a.line}): ${a.liveNote}.`);
           const every = [a, b].filter((l) => l.everyMinutes != null).map((l) => `${l.line} about every ${l.everyMinutes} min`);
           if (every.length) parts.push(`   Runs ${every.join(", ")}${b.everyMinutes != null ? `, so the wait at the change can be up to ~${b.everyMinutes} min` : ""}.`);
+          for (const l of [a, b]) if (l.unverified) parts.push(`   ${UNVERIFIED(l.line)}`);
           parts.push(...disruptionLines(a.line, a.disruptions, `${a.line}: `), ...disruptionLines(b.line, b.disruptions, `${b.line}: `));
           return parts.join("\n");
         });

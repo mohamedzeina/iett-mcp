@@ -11,12 +11,15 @@ import { rawLines, soapResponse } from "./helpers.js";
 const NOW = Date.parse("2026-11-30T15:55:00+03:00"); // a Monday
 
 type Stop = { code: number; name: string; lat: number; lon: number };
-const A: Stop[] = [101, 102, 103, 104, 105].map((code, i) => ({ code, name: `A${i + 1}`, lat: 41 + i * 0.01, lon: 29 }));
+// A zigzags a little between its ends (stops 2 and 3 are off to the east), so it's a few minutes slower than C.
+const A: Stop[] = [101, 102, 103, 104, 105].map((code, i) => ({ code, name: `A${i + 1}`, lat: 41 + i * 0.01, lon: i === 1 || i === 2 ? 29.006 : 29 }));
+// C runs straight from A's first stop to its fourth.
+const C: Stop[] = [A[0]!, A[3]!];
 const B: Stop[] = [A[4]!, ...[201, 202, 203, 204].map((code, j) => ({ code, name: `B${j + 1}`, lat: 41.04, lon: 29 + (j + 1) * 0.013 }))];
 
 /** Every route, or with `only` the one line's, as İETT's DurakDetay_GYY answers. */
 const networkXml = (only?: string) => {
-  const rows = ([["A", A], ["B", B]] as const).filter(([line]) => !only || line === only).flatMap(([line, stops]) =>
+  const rows = ([["A", A], ["B", B], ["C", C]] as const).filter(([line]) => !only || line === only).flatMap(([line, stops]) =>
     (stops as Stop[]).map((s, i) =>
       `<Table><HATKODU>${line}</HATKODU><YON>G</YON><SIRANO>${i + 1}</SIRANO><DURAKKODU>${s.code}</DURAKKODU><DURAKADI>${s.name}</DURAKADI>` +
       `<XKOORDINATI>${s.lon}</XKOORDINATI><YKOORDINATI>${s.lat}</YKOORDINATI><ILCEADI>Test</ILCEADI></Table>`,
@@ -42,7 +45,7 @@ const DEFAULT_TIMETABLES: Record<string, unknown[]> = {
   B: [...every("B", 5 * 60, 15 * 60, 60), ...every("B", 17 * 60, 23 * 60, 4)],
 };
 
-function fakeIett(opts: { timetables?: Record<string, unknown[]>; timetable?: "down" | "hang" } = {}) {
+function fakeIett(opts: { timetables?: Record<string, unknown[]>; timetable?: "down" | "hang"; listed?: string[]; announced?: string[] } = {}) {
   const timetables = opts.timetables ?? DEFAULT_TIMETABLES;
   const asked: string[] = [];
   const fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
@@ -56,7 +59,10 @@ function fakeIett(opts: { timetables?: Record<string, unknown[]>; timetable?: "d
       const code = body.match(/<HatKodu>(.*)<\/HatKodu>/)![1]!;
       return new Response(soapResponse(op, timetables[code] ?? []));
     }
-    const data = op === "GetDurak_json" ? rawStops : op === "GetHat_json" ? rawLines : [];
+    // Lines added to İETT's line list, without a trip time so every line keeps the same pace.
+    const listedRows = (opts.listed ?? []).map((code) => ({ SHATKODU: code, SHATADI: `${code} ROUTE`, TARIFE: null, HAT_UZUNLUGU: null, SEFER_SURESI: null }));
+    const announcements = (opts.announced ?? []).map((code) => ({ HATKODU: code, HAT: null, TIP: "Günlük", GUNCELLEME_SAATI: null, MESAJ: "ARAÇLARIMIZ GÜZERGAH DISINA ÇIKACAKTIR." }));
+    const data = op === "GetDurak_json" ? rawStops : op === "GetHat_json" ? [...rawLines, ...listedRows] : op === "GetDuyurular_json" ? announcements : [];
     return new Response(soapResponse(op, data));
   }) as typeof globalThis.fetch;
   return { fetch, asked };
@@ -83,7 +89,7 @@ const at = (s: Stop) => `${s.lat},${s.lon}`;
 
 describe("find_route on a made-up network", () => {
   it("finds the direct bus and says how often it runs", async () => {
-    const { text, data } = await findRoute(fakeIett().fetch, at(A[0]!), at(A[3]!));
+    const { text, data } = await findRoute(fakeIett({ listed: ["A"] }).fetch, at(A[0]!), at(A[3]!));
     expect(data.results[0]).toMatchObject({ changes: 0, line: "A", board: { code: 101 }, alight: { code: 104 }, everyMinutes: 10 });
     expect(text).toContain("Runs about every 10 min at this hour.");
   });
@@ -117,7 +123,7 @@ describe("find_route on a made-up network", () => {
 
   it("doesn't wait more than a few seconds for a timetable that never comes", async () => {
     const started = Date.now();
-    const { data } = await findRoute(fakeIett({ timetable: "hang" }).fetch, at(A[0]!), at(A[3]!));
+    const { data } = await findRoute(fakeIett({ timetable: "hang", listed: ["A"] }).fetch, at(A[0]!), at(A[3]!));
     expect(data.results[0]).toMatchObject({ line: "A", everyMinutes: null });
     expect(Date.now() - started).toBeLessThan(6000);
   }, 10_000);
@@ -161,10 +167,51 @@ describe("holiday warnings", () => {
   });
 
   it("find_route warns when it shows frequencies from the regular timetable", async () => {
-    const { data } = await findRoute(fakeIett().fetch, at(A[0]!), at(A[3]!), holiday);
+    const { data } = await findRoute(fakeIett({ listed: ["A"] }).fetch, at(A[0]!), at(A[3]!), holiday);
     expect(data.results[0].everyMinutes).toBe(10);
     expect(data.note).toContain("How often buses run: Today is Republic Day");
     const noFrequency = await findRoute(fakeIett({ timetable: "down" }).fetch, at(A[0]!), at(A[3]!), holiday);
     expect(noFrequency.data.note).not.toContain("Republic Day");
+  });
+});
+
+describe("lines missing from İETT's line list", () => {
+  const route = (fake: ReturnType<typeof fakeIett>) => findRoute(fake.fetch, at(A[0]!), at(A[3]!));
+
+  it("flag an option on such a line as possibly not running", async () => {
+    const { text, data } = await route(fakeIett());
+    const a = data.results.find((r: any) => r.line === "A");
+    expect(a.unverified).toBe(true);
+    expect(text).toContain("Note: A isn't in İETT's line list and has no timetable, so it may not be running.");
+  });
+
+  it("rank below a listed line unless clearly faster", async () => {
+    // C is a few minutes faster than A, but only A is listed: A comes first.
+    const { data, text } = await route(fakeIett({ listed: ["A"] }));
+    expect(data.results.map((r: any) => [r.line, r.unverified])).toEqual([["A", false], ["C", true]]);
+    expect(data.results[1].score).toBeLessThan(data.results[0].score);
+    expect(text).not.toContain("Note: A isn't");
+    // With both unlisted, or C listed, the faster C is first.
+    expect((await route(fakeIett())).data.results.map((r: any) => r.line)).toEqual(["C", "A"]);
+    expect((await route(fakeIett({ listed: ["C"] }))).data.results.map((r: any) => r.line)).toEqual(["C", "A"]);
+  });
+
+  it("aren't flagged when İETT has an announcement for them today, since they run", async () => {
+    const { data, text } = await route(fakeIett({ announced: ["A"] }));
+    expect(data.results.find((r: any) => r.line === "A").unverified).toBe(false);
+    expect(text).not.toContain("Note: A isn't");
+  });
+
+  it("flag each unlisted leg of a change", async () => {
+    const { data, text } = await findRoute(fakeIett({ listed: ["A"] }).fetch, at(A[0]!), at(B[4]!));
+    const [first, second] = data.results[0].legs;
+    expect([first.unverified, second.unverified]).toEqual([false, true]);
+    expect(text).toContain("Note: B isn't in İETT's line list");
+  });
+
+  it("are still offered when nothing listed goes there", async () => {
+    const { data } = await route(fakeIett());
+    expect(data.results.length).toBeGreaterThan(0);
+    expect(data.results.every((r: any) => r.unverified)).toBe(true);
   });
 });
