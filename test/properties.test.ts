@@ -259,9 +259,16 @@ describe("announcements", () => {
     );
     fc.assert(
       fc.property(adversarial, (msg) => {
-        const start = performance.now();
-        const parsed = parseCancelledTrip(msg);
-        expect(performance.now() - start).toBeLessThan(50);
+        // Best of three: a GC pause or a busy CI runner can stall one call,
+        // but slow (backtracking) parsing is slow every time.
+        let fastest = Infinity;
+        let parsed: ReturnType<typeof parseCancelledTrip> = null;
+        for (let i = 0; i < 3; i++) {
+          const start = performance.now();
+          parsed = parseCancelledTrip(msg);
+          fastest = Math.min(fastest, performance.now() - start);
+        }
+        expect(fastest).toBeLessThan(50);
         if (parsed) expect(parsed.time).toMatch(/^\d\d:\d\d$/);
       }),
     );
