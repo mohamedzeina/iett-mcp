@@ -30,7 +30,7 @@ All tools are read-only.
 
 ## Setup
 
-Needs Node.js 18.18 or newer. `npx` downloads and runs the server, so there's nothing to install.
+Needs Node.js 22 or newer. `npx` downloads and runs the server, so there's nothing to install.
 
 **Claude Code:**
 ```bash

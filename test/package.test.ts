@@ -25,4 +25,11 @@ describe("package metadata", () => {
     expect(serverJson.packages[0]).toMatchObject({ registryType: "npm", identifier: pkg.name, version: pkg.version });
     expect(serverJson.description.length).toBeLessThanOrEqual(100);
   });
+
+  it("tests in CI on the oldest Node version it supports", () => {
+    const min = Number(pkg.engines.node.match(/^>=(\d+)/)![1]);
+    const ci = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
+    const matrix = ci.match(/node: \[([\d, ]+)\]/)![1]!.split(",").map(Number);
+    expect(Math.min(...matrix)).toBe(min);
+  });
 });

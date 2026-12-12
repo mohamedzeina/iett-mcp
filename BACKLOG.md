@@ -30,8 +30,8 @@ Tick items off as they land.
 
 ## Maintenance
 
-- [ ] **Node versions**: 18 and 20 are end-of-life. Move `engines` to `>=22`, CI matrix to 22 and 24, and `@types/node` to match.
-- [ ] **Release supply chain**: pin `npm` and `mcp-publisher` versions (with a checksum) and pin actions by commit SHA in `release.yml`.
+- [x] **Node versions**: 18 and 20 are end-of-life. Move `engines` to `>=22`, CI matrix to 22 and 24, and `@types/node` to match.
+- [x] **Release supply chain**: pin `npm` and `mcp-publisher` versions (with a checksum) and pin actions by commit SHA in `release.yml`.
 
 ## Found while testing
 
