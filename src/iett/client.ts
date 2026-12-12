@@ -1,3 +1,4 @@
+import type { CacheStore } from "../diskCache.js";
 import { RateLimiter } from "../rateLimit.js";
 import { callSoapDataSet, callSoapJson, IettError, RateLimitError, type DataSetRow, type SoapOptions } from "./soap.js";
 
@@ -360,6 +361,8 @@ export interface IettClientOptions extends SoapOptions {
   announcementCacheTtlMs?: number;
   liveRequestsPerHour?: number;
   now?: () => number;
+  /** Keeps stops, lines and every route on disk between runs; none by default. */
+  store?: CacheStore;
 }
 
 /**
@@ -391,7 +394,7 @@ export class IettClient {
       // İETT always has thousands of stops; an empty list means trouble, and caching it would hide every stop for 12h.
       if (stops.length === 0) throw new IettError("İETT returned no stops; its service may be having problems.", true);
       return stops;
-    }, this.ttl, true);
+    }, this.ttl, true, "stops");
     return this.stops.value;
   }
 
@@ -401,7 +404,7 @@ export class IettClient {
       const lines = mapRecords(raw, isValidLine, toLine);
       if (lines.length === 0) throw new IettError("İETT returned no bus lines; its service may be having problems.", true);
       return lines;
-    }, this.ttl, true);
+    }, this.ttl, true, "lines");
     return this.lines.value;
   }
 
@@ -448,6 +451,7 @@ export class IettClient {
       },
       this.ttl,
       true,
+      "network",
     );
     return this.network.value;
   }
@@ -504,26 +508,59 @@ export class IettClient {
    * Reuse `entry` while it is fresh, otherwise load again. With `keepStale`,
    * a failed reload falls back to the previous result: a 12-hour-old stop
    * list beats failing every tool while İETT is down.
+   *
+   * With `diskKey` and a store, a copy on disk younger than `ttl` is used
+   * instead of downloading (and expires when it would have), a fresh download
+   * is saved there, and an older copy still serves as the fallback.
    */
-  private cached<T>(entry: CacheEntry<T> | undefined, load: () => Promise<T>, ttl = this.ttl, keepStale = false): CacheEntry<T> {
+  private cached<T>(
+    entry: CacheEntry<T> | undefined,
+    load: () => Promise<T>,
+    ttl = this.ttl,
+    keepStale = false,
+    diskKey?: string,
+  ): CacheEntry<T> {
     if (entry && entry.expiresAt > this.now()) return entry;
-    const previous = keepStale ? entry?.loaded : undefined;
+    const store = diskKey ? this.opts.store : undefined;
     const fresh: CacheEntry<T> = { expiresAt: this.now() + ttl, value: Promise.resolve() as Promise<T> };
-    fresh.value = load().then(
-      (value) => {
-        fresh.loaded = value;
-        return value;
-      },
-      (err) => {
-        // Don't keep a failure around; the next call should try again.
-        fresh.expiresAt = 0;
-        if (previous === undefined) throw err;
-        // Serve the old result, and give İETT a minute before trying again.
-        fresh.expiresAt = this.now() + STALE_RETRY_MS;
-        fresh.loaded = previous;
-        return previous;
-      },
-    );
+    const fromDisk = store ? store.read<T>(diskKey!).catch(() => undefined) : Promise.resolve(undefined);
+    fresh.value = fromDisk.then((hit) => {
+      const now = this.now();
+      // A copy saved "in the future" means a wrong clock somewhere; don't trust its age.
+      if (hit && hit.savedAt <= now && hit.savedAt + ttl > now) {
+        fresh.expiresAt = hit.savedAt + ttl;
+        fresh.loaded = hit.value;
+        return hit.value;
+      }
+      const previous = keepStale ? (entry?.loaded ?? hit?.value) : undefined;
+      return load().then(
+        (value) => {
+          fresh.loaded = value;
+          if (store) this.save(store, diskKey!, value, now);
+          return value;
+        },
+        (err) => {
+          // Don't keep a failure around; the next call should try again.
+          fresh.expiresAt = 0;
+          if (previous === undefined) throw err;
+          // Serve the old result, and give İETT a minute before trying again.
+          fresh.expiresAt = this.now() + STALE_RETRY_MS;
+          fresh.loaded = previous;
+          return previous;
+        },
+      );
+    });
     return fresh;
+  }
+
+  private diskWarned = false;
+
+  /** Save in the background; a full disk or read-only home must never fail a tool call. */
+  private save<T>(store: CacheStore, key: string, value: T, savedAt: number): void {
+    store.write(key, value, savedAt).catch((err) => {
+      if (this.diskWarned) return;
+      this.diskWarned = true;
+      console.error(`iett-mcp: couldn't save İETT data to the disk cache (${err instanceof Error ? err.message : String(err)}); continuing without it.`);
+    });
   }
 }
