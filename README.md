@@ -77,6 +77,7 @@ AI assistant ──MCP (stdio)──► server.ts ──► search.ts (local, ac
 - **Holidays are flagged, not guessed.** İETT doesn't run its regular timetable on public holidays, and it announces each holiday's plan separately (usually Sunday's timetable on the first day of a bayram and Saturday's on the rest). So on a holiday, `get_timetable` and `find_route` say the regular times may not apply and which day type to try. Fixed-date holidays are built in; bayram dates come from Diyanet's calendar and are listed in `schedule.ts` year by year.
 - **Turkish-aware matching.** İETT's data mixes spellings ("Kadiköy", "Sisli", "ŞİŞLİ"), and users type without Turkish characters. `text.ts` lowercases with Turkish rules (İ→i, I→ı) and strips accents, so every spelling matches.
 - **Place names go through OpenStreetMap.** `geocode.ts` calls [Nominatim](https://nominatim.org) within Istanbul's bounds. Its [usage policy](https://operations.osmfoundation.org/policies/nominatim/) allows 1 request per second, so requests are queued about 1.1 s apart and results are cached for 24 hours. Small residential sites may be missing from OSM; the tool then suggests trying the neighbourhood or asking for coordinates.
+- **Typed results.** Every tool declares an output schema (`schemas.ts`) for its structured result, including guidance answers like "nothing found". Objects are open, so a new field never breaks a client.
 - **Errors the model can act on.** When İETT is down, tools return `isError` with a message the assistant can explain, instead of crashing.
 
 ## Development

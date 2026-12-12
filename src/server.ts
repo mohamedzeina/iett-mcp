@@ -15,6 +15,7 @@ import { DEFAULT_MIN_PER_KM, distanceClock, findDirectRoutes, linesAtStop, findT
 const FASTER_BY_MIN = 10;
 const FASTER_RATIO = 0.75;
 import { VERSION } from "./version.js";
+import * as schemas from "./schemas.js";
 
 export const SERVER_NAME = "iett";
 export const SERVER_VERSION = VERSION;
@@ -374,6 +375,7 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
         district: z.string().trim().min(2).max(MAX_TEXT).optional().describe("Limit to a district (ilçe), e.g. 'Beşiktaş'"),
         limit: z.number().int().min(1).max(50).default(10).describe("Maximum results to return"),
       },
+      outputSchema: schemas.searchStopsOutput,
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     ({ query, district, limit }) =>
@@ -414,6 +416,7 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
         radius_m: z.number().int().min(50).max(2000).default(400).describe("Search radius in meters"),
         limit: z.number().int().min(1).max(30).default(10).describe("Maximum stops to return"),
       },
+      outputSchema: schemas.findStopsNearOutput,
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     ({ latitude, longitude, radius_m, limit }) =>
@@ -453,6 +456,7 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
         query: z.string().trim().min(2).max(MAX_TEXT).describe("Place name or address, e.g. 'İstanbul Lounge 2' or 'Bağdat Caddesi'"),
         limit: z.number().int().min(1).max(10).default(5).describe("Maximum places to return"),
       },
+      outputSchema: schemas.findPlaceOutput,
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     ({ query, limit }) =>
@@ -488,6 +492,7 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
         line: z.string().trim().min(1).max(MAX_TEXT).describe("Line code like '500T', or place names from the route"),
         limit: z.number().int().min(1).max(30).default(10).describe("Maximum lines when searching by name"),
       },
+      outputSchema: schemas.lineInfoOutput,
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     ({ line, limit }) =>
@@ -533,6 +538,7 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
           .optional()
           .describe("Only return the direction whose final stop matches this, e.g. 'Taksim'"),
       },
+      outputSchema: schemas.lineStopsOutput,
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     ({ line, toward }) =>
@@ -575,6 +581,7 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
         line: z.string().trim().min(1).max(MAX_TEXT).describe("Line code, e.g. '500T' or '15F'"),
         stop_code: z.number().int().positive().optional().describe("Stop code from search_stops, e.g. 113352"),
       },
+      outputSchema: schemas.liveBusesOutput,
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     ({ line, stop_code }) =>
@@ -661,6 +668,7 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
       inputSchema: {
         stop_code: z.number().int().positive().describe("Stop code from search_stops, e.g. 113352"),
       },
+      outputSchema: schemas.stopLinesOutput,
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     ({ stop_code }, extra) =>
@@ -708,6 +716,7 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
         limit: z.number().int().min(1).max(10).default(5).describe("Maximum options to return"),
         live: z.number().int().min(0).max(5).default(3).describe("How many of the top options get live bus positions (each uses live-data quota)"),
       },
+      outputSchema: schemas.findRouteOutput,
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     ({ from, to, walk_m, limit, live }, extra) =>
@@ -938,6 +947,7 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
         kind: z.enum(["all", "notice", "trip"]).default("all").describe("'notice' for detours and closures, 'trip' for cancelled departures"),
         limit: z.number().int().min(1).max(100).default(20).describe("Maximum announcements to return"),
       },
+      outputSchema: schemas.disruptionsOutput,
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     ({ line, query, kind, limit }) =>
@@ -1034,6 +1044,7 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
         count: z.number().int().min(1).max(20).default(5).describe("How many upcoming departures to show for today"),
         stop_code: z.number().int().positive().optional().describe("Estimate times at this stop instead of the first stop, e.g. 113352"),
       },
+      outputSchema: schemas.timetableOutput,
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     ({ line, day, toward, full, count, stop_code }) =>

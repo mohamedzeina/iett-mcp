@@ -24,7 +24,7 @@ Tick items off as they land.
 
 ## Protocol and structure
 
-- [ ] **`outputSchema`** for every tool, since they all return `structuredContent`.
+- [x] **`outputSchema`** for every tool, since they all return `structuredContent`.
 - [ ] **Split `server.ts`** (974 lines) into one module per tool plus shared formatting; one helper for the "announcements with a 5 s timeout" race used twice (done: `withinMs`).
 - [ ] **Optional HTTP transport** (`--http`) so it can run as a remote connector.
 

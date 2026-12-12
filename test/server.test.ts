@@ -35,6 +35,17 @@ describe("MCP server", () => {
     expect(tools.every((t) => t.annotations?.readOnlyHint === true)).toBe(true);
   });
 
+  it("declares an output schema for every tool, open to new fields", async () => {
+    const { client, close } = await connect(fakeIettFetch().fetch);
+    cleanup = close;
+    const { tools } = await client.listTools();
+    for (const t of tools) {
+      expect(t.outputSchema, t.name).toMatchObject({ type: "object" });
+      // A closed schema would break clients the day a field is added.
+      expect((t.outputSchema as { additionalProperties?: unknown }).additionalProperties, t.name).not.toBe(false);
+    }
+  });
+
   it("search_stops returns readable text and structured results", async () => {
     const { client, close } = await connect(fakeIettFetch().fetch);
     cleanup = close;
