@@ -61,7 +61,8 @@ If you open Claude Code inside the cloned folder, it picks up the server from `.
 ## How it works
 
 ```
-AI assistant ──MCP (stdio)──► server.ts ──► search.ts (local, accent-insensitive search)
+AI assistant ──MCP (stdio)──► server.ts ──► tools/*.ts (one file per group of tools)
+                                  │       ──► search.ts (local, accent-insensitive search)
                                   │
                                   └──► iett/client.ts (12h cache, in memory and on disk)
                                            └──► iett/soap.ts ──SOAP/XML──► api.ibb.gov.tr/iett
