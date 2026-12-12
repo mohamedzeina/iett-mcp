@@ -20,7 +20,7 @@ Tick items off as they land.
 - [x] **Lines at a stop**: `get_stop_lines`, from the all-routes data.
 - [x] **Estimated times at any stop** in `get_timetable`: first-stop departure plus the clock offset to the stop, labelled as estimates.
 - [x] **How often buses run** (headway at the current hour, from the timetable) in `find_route` and `get_timetable`; covers the second bus of a one-change route.
-- [ ] **Public holidays**: run the Sunday schedule on Turkish public holidays (fixed dates plus a yearly table for Ramazan and Kurban Bayramı).
+- [x] **Public holidays**: İETT picks a timetable per holiday (usually Sunday's on a bayram's first day, Saturday's after), so holidays are flagged with that advice rather than swapping timetables. Fixed dates plus a yearly bayram table.
 
 ## Protocol and structure
 
@@ -36,3 +36,4 @@ Tick items off as they land.
 ## Found while testing
 
 - [ ] **Lines that only appear in the all-routes data.** The live audit found 321 of them (ARN1–ARN11, AVR1A, BA-2A, …). Some are real public lines (10B has announcements), but none of the 12 sampled has a timetable, so many may be service or retired routes. `find_route` already suggests them. Find out what they are; consider leaving out of `find_route` the ones with no timetable and no tracked buses.
+- [ ] **Bayram dates for 2028** in `BAYRAMS` (`src/schedule.ts`) once Diyanet publishes them; the table covers 2026–2027.

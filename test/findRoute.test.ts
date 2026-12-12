@@ -145,3 +145,26 @@ describe("get_timetable frequency", () => {
     expect(text).not.toContain("Around now");
   });
 });
+
+describe("holiday warnings", () => {
+  const holiday = Date.parse("2026-10-29T15:55:00+03:00"); // Republic Day, a Thursday
+
+  it("get_timetable warns that today's regular timetable may not be running", async () => {
+    const { text, data } = await callTool(fakeIett().fetch, "get_timetable", { line: "A" }, holiday);
+    expect(text).toContain("Today is Republic Day, a public holiday.");
+    expect(data.holiday).toMatch(/Republic Day/);
+    const normal = await callTool(fakeIett().fetch, "get_timetable", { line: "A" });
+    expect(normal.text).not.toContain("public holiday");
+    expect(normal.data).not.toHaveProperty("holiday");
+    const otherDay = await callTool(fakeIett().fetch, "get_timetable", { line: "A", day: "weekday" }, holiday);
+    expect(otherDay.text).not.toContain("public holiday"); // asked for a day type, not today
+  });
+
+  it("find_route warns when it shows frequencies from the regular timetable", async () => {
+    const { data } = await findRoute(fakeIett().fetch, at(A[0]!), at(A[3]!), holiday);
+    expect(data.results[0].everyMinutes).toBe(10);
+    expect(data.note).toContain("How often buses run: Today is Republic Day");
+    const noFrequency = await findRoute(fakeIett({ timetable: "down" }).fetch, at(A[0]!), at(A[3]!), holiday);
+    expect(noFrequency.data.note).not.toContain("Republic Day");
+  });
+});

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { IettClient, type Line, type LineDirection, type LineStops, type Stop } from "./iett/client.js";
 import { IettError, RateLimitError } from "./iett/soap.js";
 import { arrivalsAtStop, placeBuses, withEta, STALE_AFTER_SECONDS, type PlacedBus } from "./live.js";
-import { headwayAround, istanbulClock, nextDeparturesWithCancellations, shiftDepartures, shiftTimes, summarizeDay } from "./schedule.js";
+import { headwayAround, holidayWarning, istanbulClock, nextDeparturesWithCancellations, shiftDepartures, shiftTimes, summarizeDay } from "./schedule.js";
 import type { DayType } from "./iett/client.js";
 import { directionsToward, findLines, nearbyStops, normalizeLineCode, resolveLine, routeEnds, searchStops, type TowardMatch } from "./search.js";
 import { distanceMeters, isInIstanbul } from "./geo.js";
@@ -908,7 +908,10 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
         const changeNote = nChange
           ? ` Changes are at the same stop or within ${TRANSFER_WALK_M} m; each counts as ${TRANSFER_PENALTY_MIN} minutes in the ranking.`
           : "";
-        const note = `Best first by estimated walking plus riding time.${changeNote} ${estimate}`;
+        // Frequencies come from the regular timetable, which may not be running on a holiday.
+        const shownEvery = results.some((r) => (r.changes === 0 ? r.everyMinutes != null : r.legs.some((l) => l.everyMinutes != null)));
+        const holiday = shownEvery ? holidayWarning(now()) : null;
+        const note = `Best first by estimated walking plus riding time.${changeNote} ${estimate}${holiday ? ` How often buses run: ${holiday}` : ""}`;
         return ok(`${header}: ${summary}.\n\n${body.join("\n\n")}\n\n(${note})`, {
           ...ends,
           total: results.length,
@@ -1168,10 +1171,11 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
           ? `Also cancelled today, on trips that start partway along the route and aren't in this timetable: ${unplaced.join(", ")}.`
           : "";
         const marks = full && sections.some((x) => x.data.cancelled.length) ? "× marks a cancelled departure." : "";
-        const tail = [extra, marks, caveat].filter(Boolean).join(" ");
+        const holiday = day === "today" ? holidayWarning(now()) : null;
+        const tail = [holiday, extra, marks, caveat].filter(Boolean).join(" ");
         const text = `${title}${note ? `\n(${note})` : ""}\n\n${sections.map((x) => x.text).join("\n\n")}\n\n(${tail})`;
         const notes = [...(note ? [note] : []), tail];
-        return ok(text, { line: match.code, directions: sections.map((x) => x.data), note: notes.join(" ") });
+        return ok(text, { line: match.code, directions: sections.map((x) => x.data), note: notes.join(" "), ...(holiday && { holiday }) });
       }),
   );
 

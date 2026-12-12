@@ -1,7 +1,7 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { toTimetable, type Departure, type RawDeparture } from "../src/iett/client.js";
-import { formatMinutes, headwayAround, istanbulClock, nextDepartures, nextDeparturesWithCancellations, serviceDay, summarizeDay, type IstanbulClock } from "../src/schedule.js";
+import { formatMinutes, headwayAround, holidayOn, holidayWarning, HOLIDAYS_KNOWN_UNTIL, istanbulClock, nextDepartures, nextDeparturesWithCancellations, serviceDay, summarizeDay, type IstanbulClock } from "../src/schedule.js";
 import { rawTimetable500T } from "./helpers.js";
 
 const { departures } = toTimetable("500T", rawTimetable500T as RawDeparture[]);
@@ -188,5 +188,51 @@ describe("headwayAround", () => {
         expect(headwayAround(deps, "G", mon(formatMinutes(t)))).toBe(gap <= 60 ? gap : null);
       }),
     );
+  });
+});
+
+describe("holidays", () => {
+  /** A moment in Istanbul local time. */
+  const ist = (iso: string) => Date.parse(`${iso}+03:00`);
+
+  it("knows the fixed-date holidays every year", () => {
+    for (const year of [2026, 2031]) {
+      expect(holidayOn(ist(`${year}-10-29T12:00:00`))).toEqual({ name: "Republic Day", halfDay: false, bayramDay: null });
+      expect(holidayOn(ist(`${year}-04-23T08:00:00`))?.name).toBe("National Sovereignty and Children's Day");
+      expect(holidayOn(ist(`${year}-10-28T12:00:00`))).toMatchObject({ halfDay: true });
+    }
+    expect(holidayOn(ist("2026-12-14T12:00:00"))).toBeNull();
+  });
+
+  it("knows each bayram's eve and days, from Diyanet's calendar", () => {
+    expect(holidayOn(ist("2027-03-08T12:00:00"))).toEqual({ name: "Ramazan Bayramı eve (arife)", halfDay: true, bayramDay: null });
+    expect([9, 10, 11, 12].map((d) => holidayOn(ist(`2027-03-${String(d).padStart(2, "0")}T12:00:00`))?.bayramDay ?? null)).toEqual([1, 2, 3, null]);
+    expect([15, 16, 19, 20].map((d) => holidayOn(ist(`2027-05-${d}T12:00:00`)))).toMatchObject([
+      { halfDay: true }, { name: "Kurban Bayramı", bayramDay: 1 }, { name: "Kurban Bayramı", bayramDay: 4 }, null,
+    ]);
+    expect(holidayOn(ist("2026-05-27T09:00:00"))).toMatchObject({ name: "Kurban Bayramı", bayramDay: 1 });
+    expect(HOLIDAYS_KNOWN_UNTIL).toBeGreaterThanOrEqual(2027);
+  });
+
+  it("a bayram day that is also a fixed holiday counts as the bayram (19 May 2027)", () => {
+    expect(holidayOn(ist("2027-05-19T12:00:00"))).toMatchObject({ name: "Kurban Bayramı", bayramDay: 4 });
+  });
+
+  it("goes by the date in Istanbul, not UTC", () => {
+    expect(holidayOn(Date.parse("2026-12-31T21:30:00Z"))?.name).toBe("New Year's Day"); // 00:30 in Istanbul
+    expect(holidayOn(Date.parse("2026-12-31T20:30:00Z"))).toBeNull(); // 23:30 in Istanbul
+  });
+
+  it("warns with İETT's usual plan for each kind of day", () => {
+    expect(holidayWarning(ist("2027-03-09T10:00:00"))).toMatch(/Ramazan Bayramı \(day 1\).*usually runs the Sunday timetable.*day: "sunday"/);
+    expect(holidayWarning(ist("2027-03-10T10:00:00"))).toMatch(/day 2\).*usually runs the Saturday timetable.*day: "saturday"/);
+    expect(holidayWarning(ist("2026-10-29T10:00:00"))).toMatch(/Republic Day, a public holiday.*the Sunday or Saturday timetable/); // a Thursday
+    expect(holidayWarning(ist("2027-03-08T10:00:00"))).toMatch(/half-day holiday from the afternoon/);
+  });
+
+  it("doesn't warn on a normal day, or on a Sunday, when the Sunday timetable runs anyway", () => {
+    expect(holidayWarning(ist("2026-12-14T10:00:00"))).toBeNull();
+    expect(holidayWarning(ist("2027-05-16T10:00:00"))).toBeNull(); // Kurban Bayramı day 1, a Sunday
+    expect(holidayWarning(ist("2027-05-15T10:00:00"))).not.toBeNull(); // its eve, a Saturday
   });
 });

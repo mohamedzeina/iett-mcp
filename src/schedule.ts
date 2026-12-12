@@ -197,3 +197,74 @@ export function headwayAround(
   }
   return null;
 }
+
+// ─── Public holidays ────────────────────────────────────────────────────────
+
+export interface Holiday {
+  name: string;
+  /** Only the afternoon is a holiday (an arife, or 28 October). */
+  halfDay: boolean;
+  /** For a bayram: which day of it (1 = first), else null. */
+  bayramDay: number | null;
+}
+
+/** Turkey's fixed-date public holidays, by "MM-DD". */
+const FIXED_HOLIDAYS: Record<string, string> = {
+  "01-01": "New Year's Day",
+  "04-23": "National Sovereignty and Children's Day",
+  "05-01": "Labour and Solidarity Day",
+  "05-19": "Commemoration of Atatürk, Youth and Sports Day",
+  "07-15": "Democracy and National Unity Day",
+  "08-30": "Victory Day",
+  "10-29": "Republic Day",
+};
+
+/**
+ * Religious holidays follow the lunar calendar, so their dates come from
+ * Diyanet's calendar year by year. Add each new year here; past the last year
+ * listed, only fixed-date holidays are known. [arife, first day, number of days]
+ */
+const BAYRAMS: [name: string, arife: string, days: number][] = [
+  ["Ramazan Bayramı", "2026-03-19", 3],
+  ["Kurban Bayramı", "2026-05-26", 4],
+  ["Ramazan Bayramı", "2027-03-08", 3],
+  ["Kurban Bayramı", "2027-05-15", 4],
+];
+/** The last year BAYRAMS covers. */
+export const HOLIDAYS_KNOWN_UNTIL = 2027;
+
+const addDays = (isoDate: string, n: number) => new Date(Date.parse(`${isoDate}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+
+/** The public holiday on the Istanbul date of `nowMs`, if any. A bayram wins over a fixed holiday on the same day. */
+export function holidayOn(nowMs: number): Holiday | null {
+  const date = new Date(nowMs + ISTANBUL_OFFSET_MS).toISOString().slice(0, 10);
+  for (const [name, arife, days] of BAYRAMS) {
+    if (date === arife) return { name: `${name} eve (arife)`, halfDay: true, bayramDay: null };
+    for (let d = 1; d <= days; d++) if (date === addDays(arife, d)) return { name, halfDay: false, bayramDay: d };
+  }
+  const mmdd = date.slice(5);
+  if (FIXED_HOLIDAYS[mmdd]) return { name: FIXED_HOLIDAYS[mmdd]!, halfDay: false, bayramDay: null };
+  if (mmdd === "10-28") return { name: "Republic Day eve", halfDay: true, bayramDay: null };
+  return null;
+}
+
+/**
+ * A warning for timetables on a holiday, or null when there's nothing to warn
+ * about. İETT doesn't run its normal timetable on public holidays, and picks
+ * which one for each holiday (usually Sunday's on the first day of a bayram,
+ * Saturday's on the rest), so this says so rather than guessing.
+ */
+export function holidayWarning(nowMs: number): string | null {
+  const h = holidayOn(nowMs);
+  if (!h || istanbulClock(nowMs).dayType === "sunday") return null; // Sunday's timetable runs anyway
+  if (h.halfDay) {
+    return `Today is ${h.name}, a half-day holiday from the afternoon; İETT may run fewer buses later in the day than this timetable shows.`;
+  }
+  const which = h.bayramDay === 1 ? "the Sunday" : h.bayramDay ? "the Saturday" : "the Sunday or Saturday";
+  const day = h.bayramDay ? ` (day ${h.bayramDay})` : "";
+  return (
+    `Today is ${h.name}${day}, a public holiday. İETT doesn't run its regular timetable on holidays: it usually runs ${which} ` +
+    `timetable and announces the plan beforehand. The times here are the regular ones; for a better guess, look at day: ` +
+    `"${h.bayramDay && h.bayramDay > 1 ? "saturday" : "sunday"}".`
+  );
+}
