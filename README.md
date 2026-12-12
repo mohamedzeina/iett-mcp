@@ -58,6 +58,13 @@ claude mcp add iett -- node /absolute/path/to/iett-mcp/dist/index.js
 ```
 If you open Claude Code inside the cloned folder, it picks up the server from `.mcp.json` automatically. That version runs from source, so you don't need to build first.
 
+**Over HTTP** (one server for several clients, or behind a remote connector):
+```bash
+npx -y iett-mcp --http --port 3000        # MCP at http://127.0.0.1:3000/mcp, health check at /health
+claude mcp add --transport http iett http://127.0.0.1:3000/mcp
+```
+Every client shares one cache, and also İETT's live-data quota (about 100 requests per hour). By default the server only listens on 127.0.0.1 and refuses requests addressed to any other host name. `--host 0.0.0.0` exposes it to your network with no authentication, so only do that behind something that checks who's calling.
+
 ## How it works
 
 ```
