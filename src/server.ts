@@ -300,11 +300,46 @@ export interface ServerOptions {
   now?: () => number;
   /** Place-name lookup for find_place; injectable for tests. */
   geocoder?: Geocoder;
+  /** How often to report progress during the all-routes download; injectable for tests. */
+  progressEveryMs?: number;
+}
+
+/** What the SDK passes a tool handler that matters here. */
+export interface ToolExtra {
+  _meta?: { progressToken?: string | number };
+  sendNotification: (n: { method: "notifications/progress"; params: { progressToken: string | number; progress: number; message?: string } }) => Promise<void>;
+}
+
+const NETWORK_PROGRESS = "Downloading every İETT route. This happens about once a day and takes 15-20 seconds.";
+
+/**
+ * Run a tool, and while `active()` holds, tell the client every `everyMs` that
+ * it's still working, if the client asked for progress. Some clients reset their
+ * timeout on progress, which keeps the slow first route download from timing out.
+ * Nothing is sent for work that finishes within `everyMs`, or after it ends.
+ */
+export async function withProgress<T>(extra: ToolExtra | undefined, everyMs: number, message: string, active: () => boolean, run: () => Promise<T>): Promise<T> {
+  const token = extra?._meta?.progressToken;
+  if (token === undefined) return run();
+  let progress = 0;
+  const timer = setInterval(() => {
+    if (!active()) return;
+    extra!.sendNotification({ method: "notifications/progress", params: { progressToken: token, progress: ++progress, message } }).catch(() => undefined);
+  }, everyMs);
+  try {
+    return await run();
+  } finally {
+    clearInterval(timer);
+  }
 }
 
 export function createServer(client: IettClient = new IettClient(), options: ServerOptions = {}): McpServer {
   const now = options.now ?? Date.now;
   const geocoder = options.geocoder ?? new Geocoder();
+  const progressEveryMs = options.progressEveryMs ?? 2000;
+  /** Report progress while the all-routes data isn't loaded yet. */
+  const whileDownloading = <T>(extra: ToolExtra | undefined, run: () => Promise<T>) =>
+    withProgress(extra, progressEveryMs, NETWORK_PROGRESS, () => !client.loadedNetwork(), run);
   const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION });
 
   server.registerTool(
@@ -614,8 +649,8 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    ({ stop_code }) =>
-      safely(async () => {
+    ({ stop_code }, extra) =>
+      safely(() => whileDownloading(extra, async () => {
         const [network, stops, lines] = await Promise.all([client.getNetwork(), client.getAllStops(), client.getAllLines()]);
         const names = new Map(lines.map((l) => [normalizeLineCode(l.code), l.name]));
         const named = (s: StopLine) => ({ ...s, name: names.get(normalizeLineCode(s.line)) ?? null });
@@ -636,7 +671,7 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
         if (departing.length) parts.push(departing.map(fmt).join("\n"));
         if (ending.length) parts.push(`Ending here (no onward ride):\n${ending.map((s) => `- ${s.line}${s.name ? ` (${s.name})` : ""}`).join("\n")}`);
         return ok(parts.join("\n\n"), { stop: stop_code, name: stopName ?? null, total: departing.length, lines: departing, ending });
-      }),
+      })),
   );
 
   server.registerTool(
@@ -661,8 +696,8 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    ({ from, to, walk_m, limit, live }) =>
-      safely(async () => {
+    ({ from, to, walk_m, limit, live }, extra) =>
+      safely(() => whileDownloading(extra, async () => {
         // The route download is the slow part on a cold start (~14 s): start it now and resolve
         // both ends meanwhile, so bad input fails fast and place searches overlap the download.
         const networkP = client.getNetwork();
@@ -852,7 +887,7 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
           results,
           note,
         });
-      }),
+      })),
   );
 
   server.registerTool(

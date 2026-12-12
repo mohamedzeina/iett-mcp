@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { IettClient } from "../src/iett/client.js";
-import { createServer } from "../src/server.js";
+import { createServer, withProgress, type ToolExtra } from "../src/server.js";
 import { GeocodeError, type Geocoder } from "../src/geocode.js";
 import { DEFAULT_MIN_PER_KM, minutesPerKm, routeKm } from "../src/route.js";
 import { fakeIettFetch } from "./helpers.js";
@@ -282,5 +282,143 @@ describe("unexpected errors", () => {
     expect((await call("find_place", { query: "Taksim" })).text).toMatch(/OSM is down\. Try again shortly/);
     expect((await call("search_stops", { query: "Taksim" })).text).toMatch(/HTTP 503/);
     expect(log).not.toHaveBeenCalled();
+  });
+});
+
+describe("progress during the all-routes download", () => {
+  /** The fake İETT with the all-routes download taking `delayMs`. */
+  function slowNetwork(delayMs: number) {
+    const fake = fakeIett({ network: "25G" });
+    const fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      if (String(init?.body).includes("<hat_kodu></hat_kodu>")) await new Promise((r) => setTimeout(r, delayMs));
+      return fake.fetch(url, init);
+    }) as typeof globalThis.fetch;
+    return { ...fake, fetch };
+  }
+
+  async function connectWithProgress(fetchImpl: typeof fetch, progressEveryMs: number) {
+    const server = createServer(new IettClient({ fetch: fetchImpl, retries: 0 }), { now: () => NOW, progressEveryMs });
+    const client = new Client({ name: "test-client", version: "1.0.0" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(b), client.connect(a)]);
+    cleanup = () => Promise.all([client.close(), server.close()]);
+    return client;
+  }
+
+  type Progress = { progress: number; message?: string };
+
+  it("reports progress while downloading, counting up, then stops", async () => {
+    const client = await connectWithProgress(slowNetwork(200).fetch, 30);
+    const seen: Progress[] = [];
+    const r = await client.callTool({ name: "get_stop_lines", arguments: { stop_code: 113352 } }, undefined, { onprogress: (p) => seen.push(p) });
+    expect(r.isError).toBeFalsy();
+    expect(seen.length).toBeGreaterThanOrEqual(3);
+    expect(seen.map((p) => p.progress)).toEqual(seen.map((_, i) => i + 1));
+    expect(seen[0]!.message).toMatch(/Downloading every İETT route/);
+    const count = seen.length;
+    await new Promise((r) => setTimeout(r, 120));
+    expect(seen.length).toBe(count); // nothing after the result
+  });
+
+  it("keeps a client with a short timeout waiting, if it resets the timeout on progress", async () => {
+    const client = await connectWithProgress(slowNetwork(400).fetch, 30);
+    const r = await client.callTool({ name: "get_stop_lines", arguments: { stop_code: 113352 } }, undefined, {
+      timeout: 150,
+      resetTimeoutOnProgress: true,
+      onprogress: () => {},
+    });
+    expect((r.structuredContent as { total: number }).total).toBe(1);
+    // Without progress the same client gives up.
+    const fresh = await connectWithProgress(slowNetwork(400).fetch, 10_000);
+    await expect(fresh.callTool({ name: "get_stop_lines", arguments: { stop_code: 113352 } }, undefined, { timeout: 150, resetTimeoutOnProgress: true, onprogress: () => {} }))
+      .rejects.toThrow(/timed out/i);
+  });
+
+  it("sends nothing once the routes are loaded, even on a slow call, or when the client didn't ask", async () => {
+    // Announcements take 200 ms, so find_route is slow for another reason than the routes.
+    const slow = slowNetwork(150);
+    const fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      if (String((init?.headers as Record<string, string>)["SOAPAction"]).includes("GetDuyurular_json")) await new Promise((r) => setTimeout(r, 200));
+      return slow.fetch(url, init);
+    }) as typeof globalThis.fetch;
+    const client = await connectWithProgress(fetch, 30);
+    const seen: Progress[] = [];
+    await client.callTool({ name: "get_stop_lines", arguments: { stop_code: 113352 } }); // no onprogress: no token
+    await client.callTool({ name: "find_route", arguments: { from: "41.0369,28.9850", to: "41.0790,29.0120" } }, undefined, { onprogress: (p) => seen.push(p) });
+    expect(seen).toEqual([]);
+  });
+
+  it("stops reporting when the download fails, and find_route reports too", async () => {
+    const fake = fakeIett({ network: "25G" });
+    const failing = (async (url: string | URL | Request, init?: RequestInit) => {
+      if (String(init?.body).includes("<hat_kodu></hat_kodu>")) {
+        await new Promise((r) => setTimeout(r, 150));
+        return new Response("down", { status: 503 });
+      }
+      return fake.fetch(url, init);
+    }) as typeof globalThis.fetch;
+    const client = await connectWithProgress(failing, 30);
+    const seen: Progress[] = [];
+    const r = await client.callTool({ name: "find_route", arguments: { from: "41.0369,28.9850", to: "41.0790,29.0120" } }, undefined, { onprogress: (p) => seen.push(p) });
+    expect(r.isError).toBe(true);
+    expect(seen.length).toBeGreaterThan(0);
+    const count = seen.length;
+    await new Promise((r) => setTimeout(r, 100));
+    expect(seen.length).toBe(count);
+  });
+});
+
+describe("withProgress", () => {
+  /** A fake tool context recording every notification, including ones a real client would drop. */
+  const recorder = (token: string | number | null = "t1") => {
+    const sent: { progress: number; message?: string }[] = [];
+    const extra: ToolExtra = { _meta: token === null ? {} : { progressToken: token }, sendNotification: async (n) => void sent.push(n.params) };
+    return { extra, sent };
+  };
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  it("ticks while active, and never after the work ends", async () => {
+    const { extra, sent } = recorder();
+    expect(await withProgress(extra, 10, "busy", () => true, async () => (await wait(75), "done"))).toBe("done");
+    const count = sent.length;
+    expect(count).toBeGreaterThanOrEqual(4);
+    expect(sent.map((p) => p.progress)).toEqual(sent.map((_, i) => i + 1));
+    await wait(60);
+    expect(sent.length).toBe(count);
+  });
+
+  it("stops after the work fails, and passes the failure on", async () => {
+    const { extra, sent } = recorder();
+    await expect(withProgress(extra, 10, "busy", () => true, async () => { await wait(40); throw new Error("İETT down"); })).rejects.toThrow("İETT down");
+    const count = sent.length;
+    await wait(60);
+    expect(sent.length).toBe(count);
+  });
+
+  it("sends nothing while inactive, and resumes counting when active again", async () => {
+    const { extra, sent } = recorder();
+    let active = false;
+    setTimeout(() => (active = true), 50);
+    await withProgress(extra, 10, "busy", () => active, () => wait(100));
+    expect(sent.length).toBeGreaterThan(0);
+    expect(sent.length).toBeLessThanOrEqual(6); // only the second half
+    expect(sent[0]!.progress).toBe(1);
+  });
+
+  it("sends nothing without a progress token, or for work quicker than one tick", async () => {
+    const none = recorder(null);
+    await withProgress(none.extra, 5, "busy", () => true, () => wait(40));
+    expect(none.sent).toEqual([]);
+    const quick = recorder("t");
+    await withProgress(quick.extra, 50, "busy", () => true, () => wait(5));
+    expect(quick.sent).toEqual([]);
+    const zero = recorder(0); // 0 is a valid token
+    await withProgress(zero.extra, 5, "busy", () => true, () => wait(40));
+    expect(zero.sent.length).toBeGreaterThan(0);
+  });
+
+  it("isn't stopped by a client that can't take notifications", async () => {
+    const extra: ToolExtra = { _meta: { progressToken: 1 }, sendNotification: () => Promise.reject(new Error("closed")) };
+    await expect(withProgress(extra, 5, "busy", () => true, async () => (await wait(30), 42))).resolves.toBe(42);
   });
 });

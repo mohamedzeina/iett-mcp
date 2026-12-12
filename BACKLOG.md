@@ -12,7 +12,7 @@ Tick items off as they land.
 ## UX
 
 - [x] **Persist caches on disk** (`~/.cache/iett-mcp`, same 12 h TTL) for stops, lines and the route download, so a new session's first `find_route` doesn't wait ~17 s.
-- [ ] **Progress notifications** during the route download, when the client sends a progress token.
+- [x] **Progress notifications** during the route download, when the client sends a progress token.
 
 ## Features
 
