@@ -3,7 +3,7 @@ import { z } from "zod";
 import { IettClient, type Line, type LineDirection, type LineStops, type Stop } from "./iett/client.js";
 import { IettError, RateLimitError } from "./iett/soap.js";
 import { arrivalsAtStop, placeBuses, withEta, STALE_AFTER_SECONDS, type PlacedBus } from "./live.js";
-import { istanbulClock, nextDeparturesWithCancellations, summarizeDay } from "./schedule.js";
+import { istanbulClock, nextDeparturesWithCancellations, shiftDepartures, shiftTimes, summarizeDay } from "./schedule.js";
 import type { DayType } from "./iett/client.js";
 import { directionsToward, findLines, nearbyStops, normalizeLineCode, resolveLine, routeEnds, searchStops, type TowardMatch } from "./search.js";
 import { distanceMeters, isInIstanbul } from "./geo.js";
@@ -143,6 +143,16 @@ async function routeFor(client: IettClient, code: string): Promise<LineStops> {
   const own = await client.getLineStops(code);
   if (own.directions.length) return own;
   return client.loadedNetwork()?.find((r) => r.line === code && r.directions.length) ?? own;
+}
+
+/**
+ * Minutes along a line's route from its own trip time, at a typical pace when
+ * İETT has none (lines missing from its line list). Used by get_live_buses and
+ * get_timetable; find_route uses the network-wide pace index instead.
+ */
+function rideClock(route: LineStops, lines: Line[], code: string) {
+  const trip = lines.find((l) => l.code === code)?.tripMinutes;
+  return distanceClock(() => minutesPerKm(route, trip) ?? DEFAULT_MIN_PER_KM);
 }
 
 /** "A - B" from a route's first direction, like İETT's line names. */
@@ -609,9 +619,8 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
         }
 
         // Minutes from each bus to the stop, with the distance-based clock find_route uses.
-        const trip = lines.find((l) => l.code === match.code)?.tripMinutes;
-        const clock = distanceClock(() => minutesPerKm(route, trip) ?? DEFAULT_MIN_PER_KM);
-        const timed = withEta(arrivals, route, (dir) => clock(route, dir));
+        const minutesAlong = rideClock(route, lines, match.code);
+        const timed = withEta(arrivals, route, (dir) => minutesAlong(route, dir));
 
         const text = timed
           .map((a) => {
@@ -999,10 +1008,11 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
         toward: z.string().trim().min(2).max(MAX_TEXT).optional().describe("Only the direction heading to this place, e.g. 'Levent'"),
         full: z.boolean().default(false).describe("List every departure, grouped by hour"),
         count: z.number().int().min(1).max(20).default(5).describe("How many upcoming departures to show for today"),
+        stop_code: z.number().int().positive().optional().describe("Estimate times at this stop instead of the first stop, e.g. 113352"),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    ({ line, day, toward, full, count }) =>
+    ({ line, day, toward, full, count, stop_code }) =>
       safely(async () => {
         const lines = await client.getAllLines();
         const match = await lookupLine(client, lines, line);
@@ -1037,6 +1047,7 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
         // Outbound (G) first, like get_line_stops.
         let dirs = [...new Set(departures.map((d) => d.direction))].sort((a, b) => (a === "G" ? -1 : b === "G" ? 1 : a.localeCompare(b)));
         let note = "";
+        let narrowed = false; // toward picked some directions
         if (toward) {
           const found = directionsToward(route.directions, toward);
           let filtered = dirs.filter((d) => found.matches.some((m) => m.direction === d));
@@ -1049,7 +1060,32 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
               ? `Toward "${toward}": matched by the line name, since İETT has no stop list for this direction.`
               : towardNote(toward, { matches: [], via: null });
           }
-          if (filtered.length) dirs = filtered;
+          if (filtered.length) {
+            dirs = filtered;
+            narrowed = true;
+          }
+        }
+
+        // With a stop: how long after leaving the first stop each direction's buses get there.
+        type AtStop = { code: number; name: string; stopNumber: number; totalStops: number; minutesFromStart: number };
+        const atStop = new Map<string, AtStop>();
+        if (stop_code != null) {
+          const minutesAlong = rideClock(route, lines, match.code);
+          for (const dir of dirs) {
+            const d = route.directions.find((r) => r.direction === dir);
+            const index = d ? d.stops.findIndex((s) => s.code === stop_code) : -1;
+            if (index < 0) continue;
+            const t = minutesAlong(route, d!);
+            atStop.set(dir, { code: stop_code, name: d!.stops[index]!.name, stopNumber: index + 1, totalStops: d!.stops.length, minutesFromStart: Math.round(t[index]! - t[0]!) });
+          }
+          if (!atStop.size) {
+            const which = narrowed ? ` heading toward "${toward}"` : "";
+            return info(
+              `Line ${match.code} doesn't stop at stop ${stop_code}${which}. Use get_line_stops to see its route, or get_stop_lines to see which lines do stop there.`,
+              { line: match.code, stop: stop_code, directions: [] },
+            );
+          }
+          dirs = dirs.filter((d) => atStop.has(d));
         }
 
         // Cancelled trips name the stop they were to leave from. Match it to the direction that starts
@@ -1072,10 +1108,20 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
         const dayType: DayType = day === "today" ? clock.dayType : day;
         const sections = dirs.map((dir) => {
           const { from, to } = label(dir);
-          const cancelled = day === "today" ? cancelledByDir.get(dir)! : new Set<string>();
-          const summary = summarizeDay(departures, dir, dayType, cancelled);
-          const upcoming = day === "today" ? nextDeparturesWithCancellations(departures, dir, clock, count, cancelled) : [];
-          const lines = [`${from === to ? `Loop from ${from}` : `From ${from} toward ${to}`}, ${DAY_LABELS[dayType]}:`];
+          const stop = atStop.get(dir);
+          // At a stop along the way, every time moves by the ride there, cancellations included.
+          const shift = stop?.minutesFromStart ?? 0;
+          const deps = shift ? shiftDepartures(departures, shift) : departures;
+          const cancelled = day === "today" ? shiftTimes(cancelledByDir.get(dir)!, shift) : new Set<string>();
+          const summary = summarizeDay(deps, dir, dayType, cancelled);
+          const upcoming = day === "today" ? nextDeparturesWithCancellations(deps, dir, clock, count, cancelled) : [];
+          const heading = from === to ? `Loop from ${from}` : `From ${from} toward ${to}`;
+          const where = !stop
+            ? ""
+            : stop.stopNumber === 1
+              ? `, at ${stop.name} (the first stop)`
+              : `, at ${stop.name} (stop ${stop.stopNumber} of ${stop.totalStops}, about ${stop.minutesFromStart} min after leaving)`;
+          const lines = [`${heading}${where}, ${DAY_LABELS[dayType]}:`];
           if (summary.count === 0) lines.push("  No departures scheduled.");
           else lines.push(`  ${summary.count} departures, first ${summary.first}, last ${summary.last}.`);
           if (cancelled.size) {
@@ -1091,11 +1137,13 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
           if (full) lines.push(...summary.byHour.map((h) => `    ${h}`));
           return {
             text: lines.join("\n"),
-            data: { direction: dir, from, to, dayType, ...summary, cancelled: [...cancelled].sort(), upcoming },
+            data: { direction: dir, from, to, dayType, ...(stop && { atStop: stop }), ...summary, cancelled: [...cancelled].sort(), upcoming },
           };
         });
 
-        const caveat = "Times are departures from the first stop.";
+        const caveat = atStop.size
+          ? `Times at stop ${stop_code} are estimates: the scheduled departure from the first stop plus an estimated ride from distance and the line's typical trip time. Traffic changes them.`
+          : "Times are departures from the first stop.";
         const extra = day === "today" && unplaced.length
           ? `Also cancelled today, on trips that start partway along the route and aren't in this timetable: ${unplaced.join(", ")}.`
           : "";

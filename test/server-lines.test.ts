@@ -422,3 +422,108 @@ describe("withProgress", () => {
     await expect(withProgress(extra, 5, "busy", () => true, async () => (await wait(30), 42))).resolves.toBe(42);
   });
 });
+
+describe("get_timetable at a stop along the way", () => {
+  // A made-up 500T route: six stops 0.009° of latitude (~1 km) apart, starting at the stop
+  // the fixture's 21:30 cancellation leaves from. D runs the other way with its own codes.
+  const names = ["TUZLA ŞİFA MAHALLESİ", "İKİ", "ÜÇ", "DÖRT", "BEŞ", "4. LEVENT METRO"];
+  const row = (dir: string, seq: number, code: number, name: string, lat: number) =>
+    `<Table><HATKODU>500T</HATKODU><YON>${dir}</YON><SIRANO>${seq}</SIRANO><DURAKKODU>${code}</DURAKKODU><DURAKADI>${name}</DURAKADI>` +
+    `<XKOORDINATI>29.3</XKOORDINATI><YKOORDINATI>${lat}</YKOORDINATI><ILCEADI>Tuzla</ILCEADI></Table>`;
+  const rows = [
+    ...names.map((n, i) => row("G", i + 1, 9001 + i, n, 40.8 + i * 0.009)),
+    ...[...names].reverse().map((n, i) => row("D", i + 1, 9106 - i, n, 40.8 + (5 - i) * 0.009)),
+  ];
+  const xml500T =
+    '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><DurakDetay_GYYResponse xmlns="http://tempuri.org/"><DurakDetay_GYYResult>' +
+    `<NewDataSet xmlns="">${rows.join("")}</NewDataSet></DurakDetay_GYYResult></DurakDetay_GYYResponse></soap:Body></soap:Envelope>`;
+  const with500T = () => {
+    const base = fakeIett();
+    return (async (url: string | URL | Request, init?: RequestInit) =>
+      String(init?.body).includes("<hat_kodu>500T</hat_kodu>") ? new Response(xml500T) : base.fetch(url, init)) as typeof globalThis.fetch;
+  };
+  const toMin = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3));
+  const fmt = (m: number) => `${String(Math.floor(m / 60) % 24).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+  type Dir = { direction: string; first: string; last: string; count: number; byHour: string[]; cancelled: string[]; upcoming: { time: string; minutesUntil: number; cancelled?: true }[]; atStop?: { minutesFromStart: number; stopNumber: number } };
+
+  async function setup() {
+    const { call, iett } = await connect(with500T());
+    const route = await iett.getLineStops("500T");
+    const trip = (await iett.getAllLines()).find((l) => l.code === "500T")!.tripMinutes;
+    const pace = minutesPerKm(route, trip)!;
+    /** Expected minutes from the first stop to `code` on direction `dir`. */
+    const offset = (dir: string, code: number) => {
+      const d = route.directions.find((x) => x.direction === dir)!;
+      return Math.round(routeKm(d)[d.stops.findIndex((s) => s.code === code)]! * pace);
+    };
+    const dirs = async (args: Record<string, unknown>) => (await call("get_timetable", { line: "500T", ...args })).data.directions as Dir[];
+    return { call, offset, dirs };
+  }
+
+  it("moves every departure by the ride to the stop, and keeps only directions that pass it", async () => {
+    const { offset, dirs } = await setup();
+    const shift = offset("G", 9003);
+    expect(shift).toBeGreaterThan(5);
+    const [plain] = (await dirs({ day: "weekday", full: true })).filter((d) => d.direction === "G");
+    const at = await dirs({ day: "weekday", full: true, stop_code: 9003 });
+    expect(at.map((d) => d.direction)).toEqual(["G"]);
+    expect(at[0]!.atStop).toMatchObject({ stopNumber: 3, minutesFromStart: shift });
+    expect(at[0]!.count).toBe(plain!.count);
+    expect(at[0]!.first).toBe(fmt(toMin(plain!.first) + shift));
+    expect(at[0]!.last).toBe(fmt(toMin(plain!.last) + shift));
+    const times = (d: Dir) => d.byHour.flatMap((h) => h.split(": ")[1]!.split(" ").map((m) => `${h.slice(0, 2)}:${m}`));
+    expect(times(at[0]!)).toEqual(times(plain!).map((t) => fmt(toMin(t) + shift)));
+  });
+
+  it("carries a late evening across midnight", async () => {
+    const { offset, dirs } = await setup();
+    const shift = offset("D", 9102); // near the end of D, whose weekday service ends 00:00, 00:20
+    const [at] = await dirs({ day: "weekday", stop_code: 9102 });
+    expect(at!.direction).toBe("D");
+    expect(at!.first).toBe(fmt(toMin("05:40") + shift));
+    expect(at!.last).toBe(fmt(toMin("00:20") + shift)); // the last bus, after midnight, not the first
+    expect(at!.count).toBe(12);
+  });
+
+  it("moves today's cancellations too, and the next buses listed still run", async () => {
+    const { call, offset } = await setup();
+    const shift = offset("G", 9003);
+    const { text, data } = await call("get_timetable", { line: "500T", stop_code: 9003, count: 3 });
+    const [g] = data.directions as Dir[];
+    const cancelled = fmt(toMin("21:30") + shift);
+    expect(g!.cancelled).toEqual([cancelled]);
+    // NOW is 15:55 on a Monday: next are 21:10, 21:30 (cancelled), 21:50 and 22:10, each moved.
+    expect(g!.upcoming.map((u) => [u.time, u.cancelled ?? false])).toEqual([
+      [fmt(toMin("21:10") + shift), false],
+      [cancelled, true],
+      [fmt(toMin("21:50") + shift), false],
+      [fmt(toMin("22:10") + shift), false],
+    ]);
+    expect(g!.upcoming[0]!.minutesUntil).toBe(toMin("21:10") + shift - toMin("15:55"));
+    expect(text).toContain(`at ÜÇ (stop 3 of 6, about ${shift} min after leaving), weekdays:`);
+    expect(text).toContain("Times at stop 9003 are estimates");
+  });
+
+  it("at the first stop, times are the timetable's own", async () => {
+    const { call, dirs } = await setup();
+    const [plain] = (await dirs({ day: "weekday" })).filter((d) => d.direction === "G");
+    const [at] = await dirs({ day: "weekday", stop_code: 9001 });
+    expect([at!.first, at!.last, at!.atStop!.minutesFromStart]).toEqual([plain!.first, plain!.last, 0]);
+    expect((await call("get_timetable", { line: "500T", stop_code: 9001 })).text).toContain("at TUZLA ŞİFA MAHALLESİ (the first stop)");
+  });
+
+  it("explains a stop the line doesn't serve, or doesn't serve in the direction asked for", async () => {
+    const { call } = await setup();
+    const off = await call("get_timetable", { line: "500T", stop_code: 113352 });
+    expect(off.text).toContain("Line 500T doesn't stop at stop 113352.");
+    expect(off.text).toContain("get_stop_lines");
+    expect(off.data.directions).toEqual([]);
+    const wrongWay = await call("get_timetable", { line: "500T", stop_code: 9003, toward: "TUZLA" }); // 9003 is only on G, toward LEVENT
+    expect(wrongWay.text).toContain('doesn\'t stop at stop 9003 heading toward "TUZLA"');
+  });
+
+  it("rejects stop codes that aren't positive whole numbers", async () => {
+    const { call } = await setup();
+    for (const stop_code of [0, -3, 2.5, "9003"]) expect((await call("get_timetable", { line: "500T", stop_code })).isError).toBe(true);
+  });
+});

@@ -18,7 +18,7 @@ Tick items off as they land.
 
 - [x] **Minutes away in `get_live_buses`** with `stop_code`, from the same distance-based clock `find_route` uses.
 - [x] **Lines at a stop**: `get_stop_lines`, from the all-routes data.
-- [ ] **Estimated times at any stop** in `get_timetable`: first-stop departure plus the clock offset to the stop, labelled as estimates.
+- [x] **Estimated times at any stop** in `get_timetable`: first-stop departure plus the clock offset to the stop, labelled as estimates.
 - [ ] **How often buses run** (headway at the current hour, from the timetable) in `find_route` and `get_timetable`; covers the second bus of a one-change route.
 - [ ] **Public holidays**: run the Sunday schedule on Turkish public holidays (fixed dates plus a yearly table for Ramazan and Kurban Bayramı).
 

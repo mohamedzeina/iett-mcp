@@ -24,7 +24,7 @@ No API key needed. İETT's data is public.
 | `get_live_buses` | Where a line's buses are right now, placed on the route by their nearest stop. With `stop_code`, lists only the buses still heading to that stop, how many stops away each one is and an estimated number of minutes. |
 | `get_stop_lines` | Which lines stop at a stop, the direction each is heading and where the stop falls on its route. Lines that end there are listed separately. |
 | `get_disruptions` | Current İETT announcements: cancelled trips ("the 17:50 from Bostancı won't run") and notices such as detours and road closures. Filter by line, by a place or street named in the notice, or by kind. |
-| `get_timetable` | Scheduled departures from each direction's first stop: today's next buses with the wait, first and last bus, or a whole day grouped by hour, for weekdays, Saturdays or Sundays. Departures İETT has announced as cancelled today are marked, and the next buses listed are ones that run. |
+| `get_timetable` | Scheduled departures from each direction's first stop: today's next buses with the wait, first and last bus, or a whole day grouped by hour, for weekdays, Saturdays or Sundays. Departures İETT has announced as cancelled today are marked, and the next buses listed are ones that run. With `stop_code`, estimates the times at that stop instead: each departure plus the estimated ride from the first stop. |
 
 All tools are read-only.
 

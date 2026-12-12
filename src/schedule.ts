@@ -155,3 +155,17 @@ export function summarizeDay(
     byHour: [...groups.entries()].map(([hh, mins]) => `${hh}: ${mins.join(" ")}`),
   };
 }
+
+/**
+ * Departures moved `minutes` later, e.g. to estimate when buses reach a stop
+ * partway along the route. Listing order is kept, so serviceDay still finds
+ * midnight: a 23:50 departure moved 20 minutes becomes 00:10, a jump back that
+ * reads as crossing midnight, just like an after-midnight departure.
+ */
+export function shiftDepartures(deps: Departure[], minutes: number): Departure[] {
+  return deps.map((d) => ({ ...d, time: formatMinutes(toMinutes(d.time) + minutes) }));
+}
+
+/** A set of "HH:MM" times moved `minutes` later. */
+export const shiftTimes = (times: ReadonlySet<string>, minutes: number): Set<string> =>
+  new Set([...times].map((t) => formatMinutes(toMinutes(t) + minutes)));

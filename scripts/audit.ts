@@ -78,6 +78,28 @@ for (const line of sample) {
   for (const m of tt.matchAll(/(\d+) departures, first (\d\d:\d\d), last (\d\d:\d\d)/g)) {
     if (Number(m[1]) <= 0) fail(`get_timetable ${line.code}: zero departures listed`);
   }
+
+  // At a random stop partway along: the same buses, each later by the same sensible amount.
+  const dir = route.directions[Math.floor(random() * route.directions.length)];
+  if (dir && dir.stops.length > 2 && !/İETT has no timetable/.test(tt)) {
+    const stop = dir.stops[1 + Math.floor(random() * (dir.stops.length - 2))]!;
+    const plain = (await callFull("get_timetable", { line: line.code, day: "weekday" })).data.directions ?? [];
+    const at = (await callFull("get_timetable", { line: line.code, day: "weekday", stop_code: stop.code })).data.directions ?? [];
+    await pause();
+    const p = plain.find((d: any) => d.direction === dir.direction);
+    const a = at.find((d: any) => d.direction === dir.direction);
+    if (p && !a) fail(`get_timetable ${line.code} at ${stop.code}: direction ${dir.direction} missing`);
+    if (p && a) {
+      const shift = a.atStop?.minutesFromStart;
+      const toMin = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3));
+      const later = (x: string, y: string) => (toMin(y) - toMin(x) + 1440) % 1440;
+      if (!Number.isInteger(shift) || shift < 0 || shift > 240) fail(`get_timetable ${line.code} at ${stop.code}: ${shift} min from the first stop`);
+      else if (a.count !== p.count) fail(`get_timetable ${line.code} at ${stop.code}: ${a.count} departures vs ${p.count}`);
+      else if (p.count && (later(p.first, a.first) !== shift % 1440 || later(p.last, a.last) !== shift % 1440))
+        fail(`get_timetable ${line.code} at ${stop.code}: first/last ${a.first}/${a.last} aren't ${p.first}/${p.last} + ${shift} min`);
+      else note("timetable at a stop", `${line.code}+${shift}m`);
+    }
+  }
 }
 console.log(`Swept ${sample.length} lines through get_line_info, get_line_stops and get_timetable`);
 

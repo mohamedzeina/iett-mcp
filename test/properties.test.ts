@@ -6,7 +6,7 @@ import { dedupeAnnouncements, parseCancelledTrip, toAnnouncement, type Announcem
 import { buildEnvelope, decodeXml, parseDataSetRows, parseSoapJson } from "../src/iett/soap.js";
 import { distanceMeters } from "../src/geo.js";
 import { RateLimiter } from "../src/rateLimit.js";
-import { nextDepartures, serviceDay, type IstanbulClock } from "../src/schedule.js";
+import { formatMinutes, nextDepartures, serviceDay, shiftDepartures, type IstanbulClock } from "../src/schedule.js";
 import { findLines, nearbyStops, normalizeLineCode, routeEnds, searchStops } from "../src/search.js";
 import { normalize } from "../src/text.js";
 import { soapResponse } from "./helpers.js";
@@ -137,6 +137,27 @@ describe("SOAP encoding", () => {
 });
 
 describe("schedules", () => {
+  it("shifting a service day to a later stop moves every time, across midnight too", () => {
+    // A service day in İETT's listing order: a start time, then gaps, spanning under 20 h.
+    const day = fc.tuple(fc.integer({ min: 0, max: 1439 }), fc.array(fc.integer({ min: 0, max: 90 }), { minLength: 1, maxLength: 40 }))
+      .filter(([, gaps]) => gaps.reduce((a, b) => a + b, 0) <= 1200);
+    fc.assert(
+      fc.property(day, fc.integer({ min: 0, max: 180 }), dayType, ([start, gaps], shift, dt) => {
+        let t = start;
+        const minutes = [start, ...gaps.map((g) => (t += g))];
+        const deps: Departure[] = minutes.map((m) => ({ direction: "G", dayType: dt, time: formatMinutes(m) }));
+        const before = serviceDay(deps.map((d) => d.time));
+        const after = serviceDay(shiftDepartures(deps, shift).map((d) => d.time));
+        expect(after).toHaveLength(before.length);
+        // Same gaps between buses, and the same first bus moved by `shift` (mod a day).
+        expect(after.map((m) => m - after[0]!)).toEqual(before.map((m) => m - before[0]!));
+        expect((((after[0]! - before[0]! - shift) % 1440) + 1440) % 1440).toBe(0);
+        expect(after.at(-1)! - after[0]!).toBeLessThan(1440);
+      }),
+    );
+  });
+
+
   it("orders any day's times as a strictly increasing service day under 48h", () => {
     fc.assert(
       fc.property(fc.array(hhmm, { maxLength: 60 }), (times) => {
