@@ -3,7 +3,7 @@ import { z } from "zod";
 import { IettClient, type Line, type LineDirection, type LineStops, type Stop } from "./iett/client.js";
 import { IettError, RateLimitError } from "./iett/soap.js";
 import { arrivalsAtStop, placeBuses, withEta, STALE_AFTER_SECONDS, type PlacedBus } from "./live.js";
-import { istanbulClock, nextDeparturesWithCancellations, shiftDepartures, shiftTimes, summarizeDay } from "./schedule.js";
+import { headwayAround, istanbulClock, nextDeparturesWithCancellations, shiftDepartures, shiftTimes, summarizeDay } from "./schedule.js";
 import type { DayType } from "./iett/client.js";
 import { directionsToward, findLines, nearbyStops, normalizeLineCode, resolveLine, routeEnds, searchStops, type TowardMatch } from "./search.js";
 import { distanceMeters, isInIstanbul } from "./geo.js";
@@ -143,6 +143,11 @@ async function routeFor(client: IettClient, code: string): Promise<LineStops> {
   const own = await client.getLineStops(code);
   if (own.directions.length) return own;
   return client.loadedNetwork()?.find((r) => r.line === code && r.directions.length) ?? own;
+}
+
+/** `p`, or null if it takes longer than `ms`. For extras that must never hold up an answer. */
+function withinMs<T>(p: Promise<T>, ms: number): Promise<T | null> {
+  return Promise.race([p, new Promise<null>((r) => setTimeout(() => r(null), ms).unref?.())]);
 }
 
 /**
@@ -712,10 +717,7 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
         const networkP = client.getNetwork();
         networkP.catch(() => undefined); // awaited below; avoid an unhandled rejection if we return early
         // Disruptions are extra: don't fail or hold up the route for them.
-        const announcementsP = Promise.race([
-          client.getAnnouncements().catch(() => null),
-          new Promise<null>((r) => setTimeout(() => r(null), 5000).unref?.()),
-        ]);
+        const announcementsP = withinMs(client.getAnnouncements().catch(() => null), 5000);
         const [stops, lines] = await Promise.all([client.getAllStops(), client.getAllLines()]);
         // One after the other: place searches share a 1 request/second limit anyway.
         const start = await resolveTripEnd(from, walk_m, stops, geocoder);
@@ -825,22 +827,38 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
           .sort((a, b) => (a.kind === "direct" ? a.o.score : a.t.score) - (b.kind === "direct" ? b.o.score : b.t.score))
           .slice(0, limit);
 
+        // How often each bus runs, from its timetable. Extra like disruptions: never fail or hold up the route for it.
+        const codes = [...new Set(items.flatMap((it) => (it.kind === "direct" ? [it.o.line] : it.t.legs.map((l) => l.line))))];
+        const timetables = new Map(
+          await Promise.all(
+            codes.map(async (code) => [code, await withinMs(client.getTimetable(code).catch(() => null), 4000)] as const),
+          ),
+        );
+        const clockNow = istanbulClock(now());
+        /** Minutes between buses on a line direction, `later` minutes from now. */
+        const everyFor = (code: string, direction: string, later = 0) => {
+          const tt = timetables.get(code);
+          return tt ? headwayAround(tt.departures, direction, clockNow, clockNow.minutes + later) : null;
+        };
+
         const results = await Promise.all(
           items.map(async (item, i) => {
             if (item.kind === "direct") {
               const o = item.o;
               const lv = i < live ? await liveFor(o.line, o.direction, o.board) : { nextBus: null, liveNote: null };
-              return { changes: 0 as const, ...o, name: nameOf(o.line), ...lv, disruptions: disruptionsFor(o.line) };
+              return { changes: 0 as const, ...o, name: nameOf(o.line), everyMinutes: everyFor(o.line, o.direction), ...lv, disruptions: disruptionsFor(o.line) };
             }
             const [a, b] = item.t.legs;
             const lv = i < live ? await liveFor(a.line, a.direction, a.board) : { nextBus: null, liveNote: null };
+            // The second bus is caught after walking to the first and riding it.
+            const reachChange = Math.round(item.t.walkStartM / WALK_M_PER_MIN + a.rideMinutes);
             return {
               changes: 1 as const,
               ...item.t,
               legs: [
-                { ...a, name: nameOf(a.line), disruptions: disruptionsFor(a.line), ...lv },
+                { ...a, name: nameOf(a.line), everyMinutes: everyFor(a.line, a.direction), disruptions: disruptionsFor(a.line), ...lv },
                 // Live data only for the first bus: the second one's arrival depends on the first.
-                { ...b, name: nameOf(b.line), disruptions: disruptionsFor(b.line), nextBus: null, liveNote: null },
+                { ...b, name: nameOf(b.line), everyMinutes: everyFor(b.line, b.direction, reachChange), disruptions: disruptionsFor(b.line), nextBus: null, liveNote: null },
               ],
             };
           }),
@@ -858,6 +876,7 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
             ];
             if (r.nextBus) parts.push(`   Next bus: ${nextBusText(r.nextBus)}.`);
             else if (r.liveNote) parts.push(`   Live: ${r.liveNote}.`);
+            if (r.everyMinutes != null) parts.push(`   Runs about every ${r.everyMinutes} min at this hour.`);
             parts.push(...disruptionLines(r.line, r.disruptions));
             return parts.join("\n");
           }
@@ -873,6 +892,8 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
           ];
           if (a.nextBus) parts.push(`   Next ${a.line}: ${nextBusText(a.nextBus)}.`);
           else if (a.liveNote) parts.push(`   Live (${a.line}): ${a.liveNote}.`);
+          const every = [a, b].filter((l) => l.everyMinutes != null).map((l) => `${l.line} about every ${l.everyMinutes} min`);
+          if (every.length) parts.push(`   Runs ${every.join(", ")}${b.everyMinutes != null ? `, so the wait at the change can be up to ~${b.everyMinutes} min` : ""}.`);
           parts.push(...disruptionLines(a.line, a.disruptions, `${a.line}: `), ...disruptionLines(b.line, b.disruptions, `${b.line}: `));
           return parts.join("\n");
         });
@@ -1021,10 +1042,7 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
         // Today's cancellations are extra: never fail or hold up the timetable for them.
         const announcementsP =
           day === "today"
-            ? Promise.race([
-                client.getAnnouncements().catch(() => null),
-                new Promise<null>((r) => setTimeout(() => r(null), 5000).unref?.()),
-              ])
+            ? withinMs(client.getAnnouncements().catch(() => null), 5000)
             : Promise.resolve(null);
         const [{ departures }, route, announcements] = await Promise.all([
           client.getTimetable(match.code),
@@ -1127,17 +1145,19 @@ export function createServer(client: IettClient = new IettClient(), options: Ser
           if (cancelled.size) {
             lines.push(`  Cancelled today: ${[...cancelled].sort().join(", ")} (İETT announcement).`);
           }
+          const everyMinutes = day === "today" ? headwayAround(deps, dir, clock) : null;
           if (day === "today" && summary.count > 0) {
             lines.push(
               upcoming.length
                 ? `  Next: ${upcoming.map((u) => `${u.time} (${u.cancelled ? "cancelled" : formatWait(u.minutesUntil)})`).join(", ")}`
                 : "  No more departures today.",
             );
+            if (everyMinutes != null) lines.push(`  Around now, a bus about every ${everyMinutes} min.`);
           }
           if (full) lines.push(...summary.byHour.map((h) => `    ${h}`));
           return {
             text: lines.join("\n"),
-            data: { direction: dir, from, to, dayType, ...(stop && { atStop: stop }), ...summary, cancelled: [...cancelled].sort(), upcoming },
+            data: { direction: dir, from, to, dayType, ...(stop && { atStop: stop }), ...summary, cancelled: [...cancelled].sort(), upcoming, ...(day === "today" && { everyMinutes }) },
           };
         });
 

@@ -1,6 +1,7 @@
+import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { toTimetable, type RawDeparture } from "../src/iett/client.js";
-import { istanbulClock, nextDepartures, nextDeparturesWithCancellations, serviceDay, summarizeDay, type IstanbulClock } from "../src/schedule.js";
+import { toTimetable, type Departure, type RawDeparture } from "../src/iett/client.js";
+import { formatMinutes, headwayAround, istanbulClock, nextDepartures, nextDeparturesWithCancellations, serviceDay, summarizeDay, type IstanbulClock } from "../src/schedule.js";
 import { rawTimetable500T } from "./helpers.js";
 
 const { departures } = toTimetable("500T", rawTimetable500T as RawDeparture[]);
@@ -127,3 +128,65 @@ describe("nextDeparturesWithCancellations", () => {
   });
 });
 
+
+describe("headwayAround", () => {
+  /** Weekday departures in direction G at the given "HH:MM" times, in listing order. */
+  const weekday = (...times: string[]): Departure[] => times.map((time) => ({ direction: "G", dayType: "weekday", time }));
+  const every = (from: number, to: number, gap: number, dayType: Departure["dayType"] = "weekday"): Departure[] => {
+    const out: Departure[] = [];
+    for (let m = from; m <= to; m += gap) out.push({ direction: "G", dayType, time: formatMinutes(m) });
+    return out;
+  };
+  const mon = (hhmm: string) => at("weekday", "sunday", hhmm);
+
+  it("gives the gap of a regular service", () => {
+    expect(headwayAround(every(5 * 60, 23 * 60, 12), "G", mon("15:55"))).toBe(12);
+  });
+
+  it("follows the hour: a rush-hour frequency in the rush, a thinner one later", () => {
+    const deps = [...every(7 * 60, 9 * 60, 6), ...every(9 * 60 + 20, 22 * 60, 20)];
+    expect(headwayAround(deps, "G", mon("07:45"))).toBe(6);
+    expect(headwayAround(deps, "G", mon("15:00"))).toBe(20);
+  });
+
+  it("takes the median gap, so one odd gap doesn't skew it", () => {
+    expect(headwayAround(weekday("10:00", "10:10", "10:20", "10:30", "11:00"), "G", mon("10:30"))).toBe(10);
+  });
+
+  it("returns null with fewer than two buses within the hour either side", () => {
+    expect(headwayAround(weekday("08:00", "20:00"), "G", mon("14:00"))).toBeNull();
+    expect(headwayAround(weekday("14:10"), "G", mon("14:00"))).toBeNull();
+    expect(headwayAround([], "G", mon("14:00"))).toBeNull();
+  });
+
+  it("only counts the direction and day asked for", () => {
+    const deps = [...every(6 * 60, 22 * 60, 10, "sunday"), ...every(6 * 60, 22 * 60, 30)];
+    expect(headwayAround(deps, "G", mon("12:00"))).toBe(30);
+    expect(headwayAround(deps, "D", mon("12:00"))).toBeNull();
+    expect(headwayAround(deps, "G", at("sunday", "saturday", "12:00"))).toBe(10);
+  });
+
+  it("after midnight, uses the previous day's late buses", () => {
+    // Monday's service runs past midnight; at 00:25 on Tuesday those buses are the ones running.
+    const deps = weekday("06:00", "23:00", "23:20", "23:40", "00:00", "00:20", "00:40");
+    expect(headwayAround(deps, "G", at("weekday", "weekday", "00:25"))).toBe(20);
+  });
+
+  it("can look ahead, for a bus caught later on", () => {
+    const deps = [...every(6 * 60, 16 * 60, 30), ...every(16 * 60 + 5, 20 * 60, 5)];
+    const clock = mon("15:00");
+    expect(headwayAround(deps, "G", clock)).toBe(30);
+    expect(headwayAround(deps, "G", clock, clock.minutes + 90)).toBe(5);
+  });
+
+  it("matches the spacing of any regular timetable, anywhere inside it", () => {
+    fc.assert(
+      fc.property(fc.integer({ min: 2, max: 60 }), fc.integer({ min: 0, max: 720 }), (gap, offset) => {
+        const deps = every(5 * 60, 23 * 60, gap);
+        // At least an hour inside the service, so the window holds only regular gaps.
+        const t = 6 * 60 + offset;
+        expect(headwayAround(deps, "G", mon(formatMinutes(t)))).toBe(gap <= 60 ? gap : null);
+      }),
+    );
+  });
+});

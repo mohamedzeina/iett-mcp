@@ -169,3 +169,31 @@ export function shiftDepartures(deps: Departure[], minutes: number): Departure[]
 /** A set of "HH:MM" times moved `minutes` later. */
 export const shiftTimes = (times: ReadonlySet<string>, minutes: number): Set<string> =>
   new Set([...times].map((t) => formatMinutes(toMinutes(t) + minutes)));
+
+/**
+ * Typical minutes between buses in one direction around `minutes` (Istanbul
+ * time, at the first stop): the median gap between departures within
+ * `windowMin` either side. Uses the service day that is running then: today's,
+ * or after midnight the tail of the previous day's. Null with fewer than two
+ * departures in the window, where a frequency would mean little.
+ */
+export function headwayAround(
+  deps: Departure[],
+  direction: string,
+  clock: IstanbulClock,
+  minutes = clock.minutes,
+  windowMin = 60,
+): number | null {
+  const candidates: [DayType, number][] = [
+    [clock.dayType, minutes],
+    [clock.previousDayType, minutes + DAY],
+  ];
+  for (const [dayType, at] of candidates) {
+    const near = serviceDay(timesFor(deps, direction, dayType)).filter((t) => Math.abs(t - at) <= windowMin);
+    if (near.length < 2) continue;
+    const gaps = near.slice(1).map((t, i) => t - near[i]!).sort((a, b) => a - b);
+    const mid = gaps.length / 2;
+    return Math.round(gaps.length % 2 ? gaps[Math.floor(mid)]! : (gaps[mid - 1]! + gaps[mid]!) / 2);
+  }
+  return null;
+}
